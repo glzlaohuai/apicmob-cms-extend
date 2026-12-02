@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.2.20
+// @version      1.2.21
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名，提供独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -20,9 +20,10 @@ function createCmsExtensions() {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.2.20';
+    const VERSION = '1.2.21';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
+    const versionSources = new WeakMap();
     const FEATURES = Object.freeze([
         Object.freeze({ id: 'sessionGuard', name: '登录态临时保护', location: '全站 / 自动退出前复核登录状态', icon: 'shield-check' }),
         Object.freeze({ id: 'reportBack', name: '动态报表返回按钮', location: '数据统计 / 动态报表详情', icon: 'arrow-left' }),
@@ -79,6 +80,43 @@ function createCmsExtensions() {
 
     function isSettingsPage(location) {
         return new URLSearchParams(location.search).get(SETTINGS_PARAM) === '1';
+    }
+
+    function createVersionSource(win) {
+        if (versionSources.has(win)) return versionSources.get(win);
+        let observed = '';
+        const requests = new WeakMap();
+        const prototype = win.XMLHttpRequest?.prototype;
+        if (typeof prototype?.open === 'function' && typeof prototype.setRequestHeader === 'function') {
+            const open = prototype.open;
+            const setHeader = prototype.setRequestHeader;
+            prototype.open = function (method, url) {
+                const result = open.apply(this, arguments);
+                let cms = false;
+                try {
+                    const target = new URL(url, 'https://cms.apicmob.com/');
+                    cms = ['https://cmsapi.apicmob.com', 'https://cms-sdk-api.apicmob.com', 'https://cms-ssp-api.apicmob.com']
+                        .includes(target.origin) && target.pathname.startsWith('/api/cms2/');
+                } catch { /* An invalid URL must not change the captured CMS version. */ }
+                requests.set(this, cms);
+                return result;
+            };
+            prototype.setRequestHeader = function (name, value) {
+                const result = setHeader.apply(this, arguments);
+                if (requests.get(this) && String(name).toLowerCase() === 'x-token' && value) observed = String(value);
+                return result;
+            };
+        }
+        const getVersion = () => {
+            if (observed) return observed;
+            try {
+                const entry = String(win.document.cookie || '').split(';').map((part) => part.trim())
+                    .find((part) => part.startsWith('appic_cms_main_version='));
+                return entry ? decodeURIComponent(entry.slice('appic_cms_main_version='.length)) : '';
+            } catch { return ''; }
+        };
+        versionSources.set(win, getVersion);
+        return getVersion;
     }
 
     function mountSettings(win, host) {
@@ -212,6 +250,8 @@ function createCmsExtensions() {
         }
         win.__apicmobCmsExtensions = true;
         win.__apicmobCmsExtensionsVersion = VERSION;
+        // Observe startup requests before any feature is enabled or creates a lazy API client.
+        const getCmsVersion = createVersionSource(win);
 
         const document = win.document;
         const ready = (callback) => {
@@ -258,7 +298,7 @@ function createCmsExtensions() {
                     return;
                 }
                 try {
-                    factories[id]({ isEnabled: () => settings.features[id],
+                    factories[id]({ isEnabled: () => settings.features[id], getCmsVersion,
                         isFeatureEnabled: (featureId) => settings.features[featureId] === true, watch, right: '76px' });
                     started.add(id);
                 } catch (error) {
@@ -299,7 +339,7 @@ function createCmsExtensions() {
         });
     }
 
-    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, mountSettings, hasPendingMigration, boot };
+    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
 }
 
 function createSessionGuard() {
@@ -318,15 +358,7 @@ function createSessionGuard() {
 
     function boot(win, runtime) {
         const enabled = runtime.isEnabled;
-        let observedVersion = '';
-        const prototype = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
-        if (prototype && typeof prototype.setRequestHeader === 'function') {
-            const original = prototype.setRequestHeader;
-            prototype.setRequestHeader = function (name, value) {
-                if (String(name).toLowerCase() === 'x-token' && value) observedVersion = String(value);
-                return original.apply(this, arguments);
-            };
-        }
+        const getVersion = runtime.getCmsVersion || (() => readCookie(win, 'appic_cms_main_version'));
 
         async function probe(version) {
             const controller = new win.AbortController();
@@ -399,7 +431,7 @@ function createSessionGuard() {
                 const currentGeneration = generation;
                 const current = () => generation === currentGeneration
                     && identity === readCookie(win, 'appic_6.x_cms_token');
-                const version = observedVersion || readCookie(win, 'appic_cms_main_version');
+                const version = getVersion();
                 const check = async () => {
                     // Use native fetch so a failed verification cannot schedule another CMS logout.
                     let status = version ? await probe(version) : 'unknown';
@@ -409,7 +441,8 @@ function createSessionGuard() {
                         await new Promise((resolve) => win.setTimeout(resolve, 500));
                         if (!current()) return;
                         if (!enabled()) return original.apply(receiver, args);
-                        status = await probe(version);
+                        const latestVersion = getVersion();
+                        status = latestVersion ? await probe(latestVersion) : 'unknown';
                         if (!current()) return;
                         if (!enabled() || status === 'rejected') return original.apply(receiver, args);
                     }
@@ -2546,14 +2579,12 @@ function createPlacementBulkUpload() {
             ssp: 'https://cms-ssp-api.apicmob.com/api',
             sdk: 'https://cms-sdk-api.apicmob.com/api'
         };
-        const FALLBACK_VERSION = '8.2.34';
         const ROUTE_PATH = '/ssp/media-details';
         const BTN_ID = 'apicmob-placement-bulk-upload-btn';
         const MODAL_ID = 'apicmob-placement-bulk-upload-modal';
         const STYLE_ID = 'apicmob-placement-bulk-upload-style';
         const INCLUDE_PREFIX_KEY = 'apicmob-placement-bulk-upload-include-prefix';
         const INCLUDE_TYPE_KEY = 'apicmob-placement-bulk-upload-include-type';
-        let sniffedVersion = '';
         let button = null;
         let running = false;
         let preserveResult = false;
@@ -2569,25 +2600,10 @@ function createPlacementBulkUpload() {
         }
 
         function getVersion() {
-            return sniffedVersion || readCookie('appic_cms_main_version') || FALLBACK_VERSION;
+            const version = runtime?.getCmsVersion ? runtime.getCmsVersion() : readCookie('appic_cms_main_version');
+            if (!version) throw new Error('未找到 CMS 版本，请刷新页面。');
+            return version;
         }
-
-        function installXhrTokenHook() {
-            const XHR = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
-            if (!XHR || XHR.__apicmobBulkUploadHooked) {
-                return;
-            }
-            const rawSetRequestHeader = XHR.setRequestHeader;
-            XHR.setRequestHeader = function (key, value) {
-                if (String(key).toLowerCase() === 'x-token' && value) {
-                    sniffedVersion = String(value);
-                }
-                return rawSetRequestHeader.apply(this, arguments);
-            };
-            Object.defineProperty(XHR, '__apicmobBulkUploadHooked', { value: true });
-        }
-
-        installXhrTokenHook();
 
         function routePath() {
             const hash = win.location.hash.replace(/^#/, '');
@@ -4079,20 +4095,13 @@ function createSdkResourceReplace() {
         }
     }
 
-    function createRequest(win, service = 'sdk') {
-        let version = '';
-        const proto = win.XMLHttpRequest.prototype;
-        const original = proto.setRequestHeader;
-        proto.setRequestHeader = function (key, value) {
-            if (String(key).toLowerCase() === 'x-token' && value) version = String(value);
-            return original.apply(this, arguments);
-        };
+    function createRequest(win, service = 'sdk', getCmsVersion) {
         return async (path, { params, data } = {}) => {
             const base = service === 'cms' ? 'https://cmsapi.apicmob.com' : 'https://cms-sdk-api.apicmob.com';
             const url = new URL(base + '/api/cms2' + path);
             Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
             const cookie = win.document.cookie.match(/(?:^|;\s*)appic_cms_main_version=([^;]+)/);
-            const token = version || (cookie && decodeURIComponent(cookie[1]));
+            const token = getCmsVersion ? getCmsVersion() : (cookie && decodeURIComponent(cookie[1]));
             if (!token) throw new Error('未找到 CMS 版本，请刷新页面。');
             const headers = { accept: 'application/json, text/plain, */*', 'x-token': token };
             if (data) headers['content-type'] = 'application/json;charset=UTF-8';
@@ -4243,7 +4252,7 @@ function createSdkResourceReplace() {
                 }
             };
             try {
-                request ||= createRequest(win);
+                request ||= createRequest(win, 'sdk', runtime.getCmsVersion);
                 if (!id(source.resource_id) || !Object.hasOwn(source, 'resource_remark')) {
                     const rows = await allRows(request, '/sdk/config/' + channel.key + '/index', { config_id: configId });
                     const fresh = rows.find((item) => id(item.id) === id(source.id) && id(item.config_id) === configId);
@@ -4652,7 +4661,7 @@ function createSdkResourceUsage() {
 
         function open(vm, displayed) {
             if (state || !active() || !vm.isActive || !id(displayed.id)) return;
-            request ||= core.createRequest(win);
+            request ||= core.createRequest(win, 'sdk', runtime.getCmsVersion);
             const doc = win.document;
             const make = (tag, text, className) => {
                 const element = doc.createElement(tag);
@@ -4778,7 +4787,7 @@ function createSdkResourceUsage() {
                 view.dauResults.clear();
                 renderRefs();
                 if (!enabled || view.loading || !view.entries.length || !current()) return;
-                dauRequest ||= core.createRequest(win, 'cms');
+                dauRequest ||= core.createRequest(win, 'cms', runtime.getCmsVersion);
                 const canRead = () => current() && generation === view.dauGeneration
                     && runtime.isFeatureEnabled('sdkResourceDau');
                 dau.readDailyActives(dauRequest, view.entries.map((entry) => entry.app), date, core, canRead,
@@ -5199,19 +5208,14 @@ function createSdkIntegration() {
         else init();
     }
 
-    function createApi(win) {
-        let version = '';
-        const prototype = win.XMLHttpRequest.prototype;
-        const original = prototype.setRequestHeader;
-        prototype.setRequestHeader = function (key, value) {
-            if (String(key).toLowerCase() === 'x-token' && value) version = String(value);
-            return original.apply(this, arguments);
-        };
+    function createApi(win, getCmsVersion) {
         return async (id, signal) => {
             const cookie = win.document.cookie.split('; ').find((item) => item.startsWith('appic_cms_main_version='));
+            const version = getCmsVersion ? getCmsVersion() : (cookie && decodeURIComponent(cookie.split('=').slice(1).join('=')));
+            if (!version) throw new Error('未找到 CMS 版本，请刷新页面。');
             const response = await win.fetch(`https://cms-sdk-api.apicmob.com/api/cms2/sdk/integration/detail/list?id=${encodeURIComponent(id)}`, {
                 credentials: 'include', signal,
-                headers: { accept: 'application/json, text/plain, */*', 'x-token': version || (cookie && decodeURIComponent(cookie.split('=').slice(1).join('='))) || '8.2.34' }
+                headers: { accept: 'application/json, text/plain, */*', 'x-token': version }
             });
             if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`);
             const body = await response.json();
@@ -5241,7 +5245,7 @@ function createSdkIntegration() {
         let binding = null;
         let lastRows = null;
         let wasLoading = false;
-        const queue = createQueue(createApi(win), (entries) => {
+        const queue = createQueue(createApi(win, runtime?.getCmsVersion), (entries) => {
             store.entries = Object.fromEntries(entries);
         }, win.AbortController);
 

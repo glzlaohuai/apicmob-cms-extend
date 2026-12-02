@@ -154,19 +154,14 @@
         else init();
     }
 
-    function createApi(win) {
-        let version = '';
-        const prototype = win.XMLHttpRequest.prototype;
-        const original = prototype.setRequestHeader;
-        prototype.setRequestHeader = function (key, value) {
-            if (String(key).toLowerCase() === 'x-token' && value) version = String(value);
-            return original.apply(this, arguments);
-        };
+    function createApi(win, getCmsVersion) {
         return async (id, signal) => {
             const cookie = win.document.cookie.split('; ').find((item) => item.startsWith('appic_cms_main_version='));
+            const version = getCmsVersion ? getCmsVersion() : (cookie && decodeURIComponent(cookie.split('=').slice(1).join('=')));
+            if (!version) throw new Error('未找到 CMS 版本，请刷新页面。');
             const response = await win.fetch(`https://cms-sdk-api.apicmob.com/api/cms2/sdk/integration/detail/list?id=${encodeURIComponent(id)}`, {
                 credentials: 'include', signal,
-                headers: { accept: 'application/json, text/plain, */*', 'x-token': version || (cookie && decodeURIComponent(cookie.split('=').slice(1).join('='))) || '8.2.34' }
+                headers: { accept: 'application/json, text/plain, */*', 'x-token': version }
             });
             if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`);
             const body = await response.json();
@@ -196,7 +191,7 @@
         let binding = null;
         let lastRows = null;
         let wasLoading = false;
-        const queue = createQueue(createApi(win), (entries) => {
+        const queue = createQueue(createApi(win, runtime?.getCmsVersion), (entries) => {
             store.entries = Object.fromEntries(entries);
         }, win.AbortController);
 

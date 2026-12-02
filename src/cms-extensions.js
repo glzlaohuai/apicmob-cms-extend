@@ -11,9 +11,10 @@
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.2.20';
+    const VERSION = '1.2.21';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
+    const versionSources = new WeakMap();
     const FEATURES = Object.freeze([
         Object.freeze({ id: 'sessionGuard', name: '登录态临时保护', location: '全站 / 自动退出前复核登录状态', icon: 'shield-check' }),
         Object.freeze({ id: 'reportBack', name: '动态报表返回按钮', location: '数据统计 / 动态报表详情', icon: 'arrow-left' }),
@@ -70,6 +71,43 @@
 
     function isSettingsPage(location) {
         return new URLSearchParams(location.search).get(SETTINGS_PARAM) === '1';
+    }
+
+    function createVersionSource(win) {
+        if (versionSources.has(win)) return versionSources.get(win);
+        let observed = '';
+        const requests = new WeakMap();
+        const prototype = win.XMLHttpRequest?.prototype;
+        if (typeof prototype?.open === 'function' && typeof prototype.setRequestHeader === 'function') {
+            const open = prototype.open;
+            const setHeader = prototype.setRequestHeader;
+            prototype.open = function (method, url) {
+                const result = open.apply(this, arguments);
+                let cms = false;
+                try {
+                    const target = new URL(url, 'https://cms.apicmob.com/');
+                    cms = ['https://cmsapi.apicmob.com', 'https://cms-sdk-api.apicmob.com', 'https://cms-ssp-api.apicmob.com']
+                        .includes(target.origin) && target.pathname.startsWith('/api/cms2/');
+                } catch { /* An invalid URL must not change the captured CMS version. */ }
+                requests.set(this, cms);
+                return result;
+            };
+            prototype.setRequestHeader = function (name, value) {
+                const result = setHeader.apply(this, arguments);
+                if (requests.get(this) && String(name).toLowerCase() === 'x-token' && value) observed = String(value);
+                return result;
+            };
+        }
+        const getVersion = () => {
+            if (observed) return observed;
+            try {
+                const entry = String(win.document.cookie || '').split(';').map((part) => part.trim())
+                    .find((part) => part.startsWith('appic_cms_main_version='));
+                return entry ? decodeURIComponent(entry.slice('appic_cms_main_version='.length)) : '';
+            } catch { return ''; }
+        };
+        versionSources.set(win, getVersion);
+        return getVersion;
     }
 
     function mountSettings(win, host) {
@@ -203,6 +241,8 @@
         }
         win.__apicmobCmsExtensions = true;
         win.__apicmobCmsExtensionsVersion = VERSION;
+        // Observe startup requests before any feature is enabled or creates a lazy API client.
+        const getCmsVersion = createVersionSource(win);
 
         const document = win.document;
         const ready = (callback) => {
@@ -249,7 +289,7 @@
                     return;
                 }
                 try {
-                    factories[id]({ isEnabled: () => settings.features[id],
+                    factories[id]({ isEnabled: () => settings.features[id], getCmsVersion,
                         isFeatureEnabled: (featureId) => settings.features[featureId] === true, watch, right: '76px' });
                     started.add(id);
                 } catch (error) {
@@ -290,5 +330,5 @@
         });
     }
 
-    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, mountSettings, hasPendingMigration, boot };
+    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
 });

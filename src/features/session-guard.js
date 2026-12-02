@@ -21,15 +21,7 @@
 
     function boot(win, runtime) {
         const enabled = runtime.isEnabled;
-        let observedVersion = '';
-        const prototype = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
-        if (prototype && typeof prototype.setRequestHeader === 'function') {
-            const original = prototype.setRequestHeader;
-            prototype.setRequestHeader = function (name, value) {
-                if (String(name).toLowerCase() === 'x-token' && value) observedVersion = String(value);
-                return original.apply(this, arguments);
-            };
-        }
+        const getVersion = runtime.getCmsVersion || (() => readCookie(win, 'appic_cms_main_version'));
 
         async function probe(version) {
             const controller = new win.AbortController();
@@ -102,7 +94,7 @@
                 const currentGeneration = generation;
                 const current = () => generation === currentGeneration
                     && identity === readCookie(win, 'appic_6.x_cms_token');
-                const version = observedVersion || readCookie(win, 'appic_cms_main_version');
+                const version = getVersion();
                 const check = async () => {
                     // Use native fetch so a failed verification cannot schedule another CMS logout.
                     let status = version ? await probe(version) : 'unknown';
@@ -112,7 +104,8 @@
                         await new Promise((resolve) => win.setTimeout(resolve, 500));
                         if (!current()) return;
                         if (!enabled()) return original.apply(receiver, args);
-                        status = await probe(version);
+                        const latestVersion = getVersion();
+                        status = latestVersion ? await probe(latestVersion) : 'unknown';
                         if (!current()) return;
                         if (!enabled() || status === 'rejected') return original.apply(receiver, args);
                     }

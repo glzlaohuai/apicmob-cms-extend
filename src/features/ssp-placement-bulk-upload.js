@@ -654,14 +654,12 @@
             ssp: 'https://cms-ssp-api.apicmob.com/api',
             sdk: 'https://cms-sdk-api.apicmob.com/api'
         };
-        const FALLBACK_VERSION = '8.2.34';
         const ROUTE_PATH = '/ssp/media-details';
         const BTN_ID = 'apicmob-placement-bulk-upload-btn';
         const MODAL_ID = 'apicmob-placement-bulk-upload-modal';
         const STYLE_ID = 'apicmob-placement-bulk-upload-style';
         const INCLUDE_PREFIX_KEY = 'apicmob-placement-bulk-upload-include-prefix';
         const INCLUDE_TYPE_KEY = 'apicmob-placement-bulk-upload-include-type';
-        let sniffedVersion = '';
         let button = null;
         let running = false;
         let preserveResult = false;
@@ -677,25 +675,10 @@
         }
 
         function getVersion() {
-            return sniffedVersion || readCookie('appic_cms_main_version') || FALLBACK_VERSION;
+            const version = runtime?.getCmsVersion ? runtime.getCmsVersion() : readCookie('appic_cms_main_version');
+            if (!version) throw new Error('未找到 CMS 版本，请刷新页面。');
+            return version;
         }
-
-        function installXhrTokenHook() {
-            const XHR = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
-            if (!XHR || XHR.__apicmobBulkUploadHooked) {
-                return;
-            }
-            const rawSetRequestHeader = XHR.setRequestHeader;
-            XHR.setRequestHeader = function (key, value) {
-                if (String(key).toLowerCase() === 'x-token' && value) {
-                    sniffedVersion = String(value);
-                }
-                return rawSetRequestHeader.apply(this, arguments);
-            };
-            Object.defineProperty(XHR, '__apicmobBulkUploadHooked', { value: true });
-        }
-
-        installXhrTokenHook();
 
         function routePath() {
             const hash = win.location.hash.replace(/^#/, '');

@@ -26,6 +26,20 @@ test('resource reads stay on SDK while report queries use the CMS service with c
     assert.equal(calls[1].options.headers['x-token'], '8.3.2');
 });
 
+test('a business 401 never automatically replays a resource write', async () => {
+    const calls = [];
+    const win = { AbortSignal, document: { cookie: 'appic_cms_main_version=8.3.1' }, fetch: async (_url, options) => {
+        calls.push(options);
+        return { ok: true, json: async () => ({ code: 401, msg: 'token失效' }) };
+    } };
+    const request = createRequest(win, 'sdk', () => '8.3.2');
+    await assert.rejects(request('/sdk/config/resource/delete', { data: { id: 'binding' } }), /token失效/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers['x-token'], '8.3.2');
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(win.document.cookie, 'appic_cms_main_version=8.3.1');
+});
+
 test('filters by CMS remark and raw dynamic version together without matching additional info', () => {
     const rows = [
         { description: '正式发布 RC', resource_ver: 'V01-debug' },

@@ -125,12 +125,14 @@ test('failed rows retry independently and duplicate retry clicks are ignored', a
 function apiHarness() {
     const calls = [];
     function Xhr() {}
+    Xhr.prototype.open = function () {};
     Xhr.prototype.setRequestHeader = function () {};
     const win = { XMLHttpRequest: Xhr, document: { cookie: 'appic_cms_main_version=8.3.0' }, fetch: async (url, options) => {
         calls.push({ url, options });
         return { ok: true, json: async () => ({ code: 200, result: channels }) };
     } };
-    return { win, calls, request: integration.createApi(win) };
+    const getCmsVersion = require('./src/cms-extensions').createVersionSource(win);
+    return { win, calls, request: integration.createApi(win, getCmsVersion), getCmsVersion };
 }
 
 test('API performs authenticated read-only requests and reuses the actual CMS version', async () => {
@@ -140,7 +142,9 @@ test('API performs authenticated read-only requests and reuses the actual CMS ve
     assert.equal(h.calls[0].options.credentials, 'include');
     assert.equal(h.calls[0].options.method, undefined);
     assert.equal(h.calls[0].options.headers['x-token'], '8.3.0');
-    new h.win.XMLHttpRequest().setRequestHeader('X-Token', '8.4.0');
+    const request = new h.win.XMLHttpRequest();
+    request.open('GET', 'https://cms-sdk-api.apicmob.com/api/cms2/sdk/integration/index');
+    request.setRequestHeader('X-Token', '8.4.0');
     await h.request('id');
     assert.equal(h.calls[1].options.headers['x-token'], '8.4.0');
 });
@@ -179,7 +183,7 @@ function makeWatched(vm) {
 }
 
 function bootHarness(vm) {
-    const { win, calls } = apiHarness();
+    const { win, calls, getCmsVersion } = apiHarness();
     const elements = new Map();
     const ticks = [];
     const observers = [];
@@ -202,7 +206,7 @@ function bootHarness(vm) {
     };
     return {
         win, calls, observers,
-        runtime: { isEnabled: () => enabled, watch: (tick) => ticks.push(tick) },
+        runtime: { isEnabled: () => enabled, getCmsVersion, watch: (tick) => ticks.push(tick) },
         tick: () => ticks.forEach((tick) => tick()),
         setEnabled: (value) => { enabled = value; }
     };

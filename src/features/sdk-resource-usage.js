@@ -206,7 +206,7 @@
 
         function open(vm, displayed) {
             if (state || !active() || !vm.isActive || !id(displayed.id)) return;
-            request ||= core.createRequest(win);
+            request ||= core.createRequest(win, 'sdk', runtime.getCmsVersion);
             const doc = win.document;
             const make = (tag, text, className) => {
                 const element = doc.createElement(tag);
@@ -332,7 +332,7 @@
                 view.dauResults.clear();
                 renderRefs();
                 if (!enabled || view.loading || !view.entries.length || !current()) return;
-                dauRequest ||= core.createRequest(win, 'cms');
+                dauRequest ||= core.createRequest(win, 'cms', runtime.getCmsVersion);
                 const canRead = () => current() && generation === view.dauGeneration
                     && runtime.isFeatureEnabled('sdkResourceDau');
                 dau.readDailyActives(dauRequest, view.entries.map((entry) => entry.app), date, core, canRead,

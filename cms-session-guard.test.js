@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const guard = require('./src/features/session-guard.js');
+const { createVersionSource } = require('./src/cms-extensions.js');
 
 const LOGOUT = 'd2admin/account/logout';
 const COOKIE = 'appic_6.x_cms_token';
@@ -41,7 +42,7 @@ function createHarness(replies = [response(200)], initiallyMounted = true) {
     const win = {
         document,
         location: { get hash() { return state.hash; } },
-        XMLHttpRequest: class { setRequestHeader() {} },
+        XMLHttpRequest: class { open() {} setRequestHeader() {} },
         AbortController,
         setTimeout(fn, delay) { const id = ++timerId; timers.set(id, { fn, delay }); return id; },
         clearTimeout(id) { timers.delete(id); },
@@ -57,7 +58,7 @@ function createHarness(replies = [response(200)], initiallyMounted = true) {
     };
     const vm = { $store: store, $message: (notice) => notices.push(notice) };
     if (initiallyMounted) component = { __vue__: vm, querySelectorAll: () => [] };
-    const runtime = { isEnabled: () => state.enabled, watch: (callback) => watchers.push(callback) };
+    const runtime = { isEnabled: () => state.enabled, getCmsVersion: createVersionSource(win), watch: (callback) => watchers.push(callback) };
     guard.boot(win, runtime);
     async function runTimers(delay) {
         const due = [...timers].filter(([, timer]) => timer.delay === delay);
@@ -216,9 +217,24 @@ test('the guard attaches when Vue mounts later and repeated ticks do not wrap di
 
 test('the observed page version takes priority over a stale version cookie', async () => {
     const h = createHarness();
-    new h.win.XMLHttpRequest().setRequestHeader('X-Token', '8.4.0');
+    const request = new h.win.XMLHttpRequest();
+    request.open('GET', 'https://cmsapi.apicmob.com/api/cms2/user/menu');
+    request.setRequestHeader('X-Token', '8.4.0');
     await h.store.dispatch(LOGOUT);
     assert.equal(h.requests[0].options.headers['x-token'], '8.4.0');
+    assert.equal(h.state.clears, 0);
+});
+
+test('a version learned between rejection probes prevents an erroneous automatic logout', async () => {
+    const h = createHarness([response(401), response(200)]);
+    const pending = h.store.dispatch(LOGOUT);
+    await flush();
+    const request = new h.win.XMLHttpRequest();
+    request.open('GET', 'https://cms-sdk-api.apicmob.com/api/cms2/sdk/resource/index');
+    request.setRequestHeader('X-Token', '8.3.2');
+    await h.runTimers(500);
+    await pending;
+    assert.deepEqual(h.requests.map(({ options }) => options.headers['x-token']), ['8.3.0', '8.3.2']);
     assert.equal(h.state.clears, 0);
 });
 

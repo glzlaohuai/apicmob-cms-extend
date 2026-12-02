@@ -163,3 +163,83 @@ test('yesterday DAU stays off for existing settings and changes through the exis
     harness.dispatch(null);
     assert.equal(harness.runtimes.sdkResourceReplace.isFeatureEnabled('sdkResourceDau'), false);
 });
+
+for (const initiallyEnabled of [true, false]) {
+    test(`resource readers retain the startup version despite a stale cookie (initially enabled: ${initiallyEnabled})`, async () => {
+        const resources = require('./src/features/sdk-resource-replace');
+        const h = createHarness({ features: { ...allDisabled, sdkResourceReplace: initiallyEnabled } });
+        class Xhr { open() {} setRequestHeader() {} }
+        h.win.XMLHttpRequest = Xhr;
+        h.win.AbortSignal = AbortSignal;
+        h.win.document.cookie = 'appic_cms_main_version=8.3.1';
+        const requests = [];
+        h.win.fetch = async (_url, options) => {
+            requests.push(options);
+            return { ok: true, json: async () => options.headers['x-token'] === '8.3.2'
+                ? { code: 200, count: 0, result: { list: [] } } : { code: 401, msg: 'token失效' } };
+        };
+        extensions.boot(h.win, h.factories);
+        const startup = new Xhr();
+        startup.open('GET', 'https://cms-sdk-api.apicmob.com/api/cms2/sdk/resource/index');
+        startup.setRequestHeader('X-Token', '8.3.2');
+        if (!initiallyEnabled) {
+            extensions.saveSettings(h.win, { features: { ...allDisabled, sdkResourceReplace: true } });
+            h.dispatch();
+        }
+        const runtime = h.runtimes.sdkResourceReplace;
+        const readResources = resources.createRequest(h.win, 'sdk', runtime.getCmsVersion);
+        const readReports = resources.createRequest(h.win, 'cms', runtime.getCmsVersion);
+        await resources.allRows(readResources, '/sdk/resource/index');
+        await readReports('/data/report/index');
+        assert.equal(requests.length, 2);
+        assert.ok(requests.every((request) => request.headers['x-token'] === '8.3.2' && request.credentials === 'include'));
+        assert.equal(h.win.document.cookie, 'appic_cms_main_version=8.3.1');
+    });
+}
+
+test('the shared version observer is installed once and only accepts headers sent to CMS API services', () => {
+    const calls = [];
+    class Xhr {
+        open(...args) { calls.push(['open', this, ...args]); return 'opened'; }
+        setRequestHeader(...args) {
+            if (args[1] === 'rejected') throw new Error('native header rejected');
+            calls.push(['header', this, ...args]);
+            return 'set';
+        }
+    }
+    const win = { document: { cookie: 'appic_cms_main_version=8.3.1' }, XMLHttpRequest: Xhr };
+    const getVersion = extensions.createVersionSource(win);
+    const hookedOpen = Xhr.prototype.open;
+    assert.equal(extensions.createVersionSource(win), getVersion);
+    assert.equal(Xhr.prototype.open, hookedOpen);
+    assert.equal(getVersion(), '8.3.1');
+    const request = new Xhr();
+    assert.equal(request.open('GET', 'https://cms-sdk-api.apicmob.com/api/cms2/sdk/resource/index', true), 'opened');
+    assert.equal(request.setRequestHeader('X-Token', '8.3.2'), 'set');
+    assert.equal(getVersion(), '8.3.2');
+    win.document.cookie = 'appic_cms_main_version=8.3.0';
+    assert.equal(getVersion(), '8.3.2');
+    assert.throws(() => request.setRequestHeader('x-token', 'rejected'), /native header rejected/);
+    assert.equal(getVersion(), '8.3.2');
+    for (const url of ['https://example.com/api/cms2/sdk/resource/index', 'https://cms-sdk-api.apicmob.com/other',
+        'https://cms-sdk-api.apicmob.com.example.com/api/cms2/sdk/resource/index', 'http://cms-sdk-api.apicmob.com/api/cms2/sdk/resource/index']) {
+        request.open('GET', url);
+        request.setRequestHeader('x-token', '9.0.0');
+        assert.equal(getVersion(), '8.3.2');
+    }
+    for (const host of ['cmsapi', 'cms-ssp-api', 'cms-sdk-api']) {
+        request.open('GET', `https://${host}.apicmob.com/api/cms2/list`);
+        request.setRequestHeader('x-token', '8.3.3');
+        assert.equal(getVersion(), '8.3.3');
+    }
+    assert.equal(calls[0][1], request);
+    assert.deepEqual(calls[0].slice(2), ['GET', 'https://cms-sdk-api.apicmob.com/api/cms2/sdk/resource/index', true]);
+});
+
+test('unreadable or malformed version cookies do not break bootstrap or invent a CMS version', () => {
+    const win = { document: { cookie: 'appic_cms_main_version=%invalid' } };
+    const getVersion = extensions.createVersionSource(win);
+    assert.equal(getVersion(), '');
+    Object.defineProperty(win.document, 'cookie', { get() { throw new Error('cookie access denied'); } });
+    assert.equal(getVersion(), '');
+});

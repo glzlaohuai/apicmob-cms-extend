@@ -259,20 +259,13 @@
         }
     }
 
-    function createRequest(win, service = 'sdk') {
-        let version = '';
-        const proto = win.XMLHttpRequest.prototype;
-        const original = proto.setRequestHeader;
-        proto.setRequestHeader = function (key, value) {
-            if (String(key).toLowerCase() === 'x-token' && value) version = String(value);
-            return original.apply(this, arguments);
-        };
+    function createRequest(win, service = 'sdk', getCmsVersion) {
         return async (path, { params, data } = {}) => {
             const base = service === 'cms' ? 'https://cmsapi.apicmob.com' : 'https://cms-sdk-api.apicmob.com';
             const url = new URL(base + '/api/cms2' + path);
             Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
             const cookie = win.document.cookie.match(/(?:^|;\s*)appic_cms_main_version=([^;]+)/);
-            const token = version || (cookie && decodeURIComponent(cookie[1]));
+            const token = getCmsVersion ? getCmsVersion() : (cookie && decodeURIComponent(cookie[1]));
             if (!token) throw new Error('未找到 CMS 版本，请刷新页面。');
             const headers = { accept: 'application/json, text/plain, */*', 'x-token': token };
             if (data) headers['content-type'] = 'application/json;charset=UTF-8';
@@ -423,7 +416,7 @@
                 }
             };
             try {
-                request ||= createRequest(win);
+                request ||= createRequest(win, 'sdk', runtime.getCmsVersion);
                 if (!id(source.resource_id) || !Object.hasOwn(source, 'resource_remark')) {
                     const rows = await allRows(request, '/sdk/config/' + channel.key + '/index', { config_id: configId });
                     const fresh = rows.find((item) => id(item.id) === id(source.id) && id(item.config_id) === configId);

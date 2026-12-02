@@ -197,10 +197,11 @@
         return null;
     }
 
-    function boot(win, runtime, core) {
+    function boot(win, runtime, core, dau) {
         let attached;
         let state;
         let request;
+        let dauRequest;
         const active = () => runtime.isEnabled() && isResourcePage(win.location);
 
         function open(vm, displayed) {
@@ -297,7 +298,7 @@
             foot.append(status, actions);
             panel.append(make('style', core.DIALOG_STYLE), head, body, foot);
             const view = { panel, vm, loading: false, busy: false, executed: false, selected: new Set(), entries: [], target: null,
-                candidates: [], visible: 0, generation: 0 };
+                candidates: [], visible: 0, generation: 0, dauEnabled: false, dauDate: '', dauResults: new Map(), dauGeneration: 0 };
             state = view;
             const current = () => state === view && panel.open && active() && vm.isActive && !vm._isDestroyed;
             const lock = () => view.loading || view.busy || !current();
@@ -321,12 +322,43 @@
                     view.target && `已选 ${versionLabel(view.target.resource_ver)}`].filter(Boolean).join(' · ');
             }
             view.updateControls = controls;
+            function syncDau(force = false) {
+                const enabled = Boolean(dau && runtime.isFeatureEnabled?.('sdkResourceDau'));
+                const date = enabled ? dau.yesterday() : '';
+                if (!force && enabled === view.dauEnabled && date === view.dauDate) return;
+                const generation = ++view.dauGeneration;
+                view.dauEnabled = enabled;
+                view.dauDate = date;
+                view.dauResults.clear();
+                renderRefs();
+                if (!enabled || view.loading || !view.entries.length || !current()) return;
+                dauRequest ||= core.createRequest(win, 'cms');
+                const canRead = () => current() && generation === view.dauGeneration
+                    && runtime.isFeatureEnabled('sdkResourceDau');
+                dau.readDailyActives(dauRequest, view.entries.map((entry) => entry.app), date, core, canRead,
+                    (appId, result) => {
+                        if (!canRead()) return;
+                        view.dauResults.set(appId, result);
+                        renderRefs();
+                        controls();
+                    }).catch((error) => {
+                    if (!canRead()) return;
+                    view.entries.forEach((entry) => view.dauResults.set(id(entry.app.id), { status: 'error', message: error.message }));
+                    renderRefs();
+                    controls();
+                });
+            }
+            view.syncDau = syncDau;
             function renderRefs() {
+                refs.className = 'dlg-list dlg-refs' + (view.dauEnabled ? ' has-dau' : '');
                 if (!view.entries.length) {
                     refs.replaceChildren(make('div', view.loading ? '正在读取引用配置…' : '尚未读取到已确认的引用配置', 'dlg-empty'));
                     return;
                 }
-                refs.replaceChildren(headRow(['', 'App', '配置', '类型 / 状态', '引用位置 · 权重', '活跃版本（SDK · 应用 · 活跃度）']));
+                const headings = ['', 'App'];
+                if (view.dauEnabled) headings.push('昨日包日活');
+                headings.push('配置', '类型 / 状态', '引用位置 · 权重', '活跃版本（SDK · 应用 · 活跃度）');
+                refs.replaceChildren(headRow(headings));
                 for (const entry of view.entries) {
                     const reason = unavailable(entry, view.definition);
                     const row = make('label', undefined, reason ? 'dlg-row is-unavailable' : 'dlg-row');
@@ -361,7 +393,17 @@
                         line.title = [version.bundle_id, version.hash, id(version.id)].filter(Boolean).join(' / ');
                         versions.append(line);
                     });
-                    row.append(checkbox, app, config, kind, locations, versions);
+                    row.append(checkbox, app);
+                    if (view.dauEnabled) {
+                        const daily = view.dauResults.get(id(entry.app.id));
+                        const text = daily?.status === 'ok' ? daily.value.toLocaleString('zh-CN')
+                            : daily?.status === 'empty' ? '无数据' : daily?.status === 'error' ? '读取失败' : '读取中…';
+                        const cell = make('span', text, 'dlg-dau' + (daily?.status === 'error' ? ' dlg-dau-error' : ''));
+                        cell.setAttribute('aria-label', `昨日包日活：${text}`);
+                        cell.title = `${view.dauDate}（上海时间） / SDK-应用日活日报-汇总版${daily?.message ? '：' + daily.message : ''}`;
+                        row.append(cell);
+                    }
+                    row.append(config, kind, locations, versions);
                     if (reason) row.append(make('span', reason, 'dlg-reason'));
                     refs.append(row);
                 }
@@ -422,6 +464,8 @@
                 const generation = ++view.generation;
                 const canRead = () => current() && generation === view.generation;
                 view.loading = true;
+                view.dauGeneration++;
+                view.dauResults.clear();
                 view.executed = false;
                 view.selected.clear();
                 view.target = null;
@@ -459,6 +503,7 @@
                     if (generation === view.generation) {
                         renderRefs();
                         renderCandidates();
+                        syncDau(true);
                     }
                     controls();
                 }
@@ -507,6 +552,7 @@
                             errors.replaceChildren();
                             data.issues.forEach((issue) => errors.append(make('p', issue)));
                             renderRefs();
+                            syncDau(true);
                         } catch (error) {
                             errors.append(make('p', `替换后刷新失败：${error.message}`));
                         }
@@ -531,6 +577,7 @@
                 if (!table._isDestroyed) table.refreshColumn();
             }
             if (state && !state.busy && !state.executed && (!active() || state.vm._isDestroyed || !state.vm.isActive)) state.panel.close();
+            state?.syncDau();
             state?.updateControls();
             if (!found || attached) return;
             const { table, column, vm } = found;

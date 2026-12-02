@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { routeId, allRows, matchingResources, filterResources, replace, boot } = require('./src/features/sdk-resource-replace');
+const { routeId, allRows, matchingResources, filterResources, createRequest, replace, boot } = require('./src/features/sdk-resource-replace');
 
 const configId = 'config-example';
 const old = { id: 'binding-old', config_id: configId, resource_id: 'def-old', resource_resource: 'banner',
@@ -11,6 +11,20 @@ const other = { ...old, id: 'binding-other', resource_id: 'def-other', resource_
 const target = { id: 'def-new', resource: 'banner', resource_ver: '01', status: 'active' };
 const definitions = [{ ...target, id: 'def-old', resource_ver: '' }, target];
 const result = (list, count = list.length) => ({ count, result: { list } });
+
+test('resource reads stay on SDK while report queries use the CMS service with current credentials', async () => {
+    const calls = [];
+    class Xhr { setRequestHeader() {} }
+    const win = { XMLHttpRequest: Xhr, AbortSignal, document: { cookie: 'appic_cms_main_version=8.3.2' },
+        fetch: async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({ code: 200 }) }; } };
+    await createRequest(win)('/sdk/resource/index', { params: { page: 1 } });
+    await createRequest(win, 'cms')('/data/report/data/index', { data: { report_id: 'daily' } });
+    assert.equal(new URL(calls[0].url).origin, 'https://cms-sdk-api.apicmob.com');
+    assert.equal(new URL(calls[1].url).origin, 'https://cmsapi.apicmob.com');
+    assert.equal(calls[1].options.method, 'POST');
+    assert.equal(calls[1].options.credentials, 'include');
+    assert.equal(calls[1].options.headers['x-token'], '8.3.2');
+});
 
 test('filters by CMS remark and raw dynamic version together without matching additional info', () => {
     const rows = [

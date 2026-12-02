@@ -58,6 +58,10 @@
         .apicmob-dialog .dlg-row { display: grid; align-items: center; gap: 4px 12px; padding: 10px 12px; border-bottom: 1px solid #f0f2f5; cursor: pointer; transition: background-color .12s; }
         .apicmob-dialog .dlg-targets .dlg-row { grid-template-columns: 16px minmax(96px, .8fr) minmax(0, 1.4fr) minmax(0, 1.2fr); }
         .apicmob-dialog .dlg-refs .dlg-row { grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.2fr) 112px 140px minmax(0, 1.6fr); align-items: start; }
+        .apicmob-dialog:has(.dlg-refs.has-dau) { width: min(1200px, calc(100vw - 32px)); }
+        .apicmob-dialog .dlg-refs.has-dau .dlg-row { grid-template-columns: 16px minmax(0, 1fr) 108px minmax(0, 1.2fr) 100px 120px minmax(0, 1.6fr); }
+        .apicmob-dialog .dlg-dau { font-variant-numeric: tabular-nums; }
+        .apicmob-dialog .dlg-dau-error { color: #c45656; }
         .apicmob-dialog .dlg-row:last-child { border-bottom: none; }
         .apicmob-dialog .dlg-row:hover { background: #f5f7fa; }
         .apicmob-dialog .dlg-row:has(input:checked) { background: #ecf5ff; box-shadow: inset 3px 0 #409eff; }
@@ -89,9 +93,11 @@
         .apicmob-dialog .dlg-status.is-success { color: #529b2e; }
         .apicmob-dialog .dlg-status.is-loading::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -2px; border: 2px solid #409eff; border-right-color: transparent; border-radius: 50%; animation: apicmob-spin .8s linear infinite; }
         @media (max-width: 720px) {
-            .apicmob-dialog .dlg-targets .dlg-row, .apicmob-dialog .dlg-refs .dlg-row { grid-template-columns: 16px minmax(0, 1fr); }
+            .apicmob-dialog .dlg-targets .dlg-row, .apicmob-dialog .dlg-refs .dlg-row,
+            .apicmob-dialog .dlg-refs.has-dau .dlg-row { grid-template-columns: 16px minmax(0, 1fr); }
             .apicmob-dialog .dlg-row > :not(:first-child) { grid-column: 2; }
             .apicmob-dialog .dlg-row-head { display: none; }
+            .apicmob-dialog .dlg-dau::before { content: "昨日包日活："; color: #909399; }
             .apicmob-dialog .dlg-toolbar input[type=search] { flex: 1 1 140px; margin-left: 0; }
         }
     `;
@@ -253,7 +259,7 @@
         }
     }
 
-    function createRequest(win) {
+    function createRequest(win, service = 'sdk') {
         let version = '';
         const proto = win.XMLHttpRequest.prototype;
         const original = proto.setRequestHeader;
@@ -262,7 +268,8 @@
             return original.apply(this, arguments);
         };
         return async (path, { params, data } = {}) => {
-            const url = new URL('https://cms-sdk-api.apicmob.com/api/cms2' + path);
+            const base = service === 'cms' ? 'https://cmsapi.apicmob.com' : 'https://cms-sdk-api.apicmob.com';
+            const url = new URL(base + '/api/cms2' + path);
             Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
             const cookie = win.document.cookie.match(/(?:^|;\s*)appic_cms_main_version=([^;]+)/);
             const token = version || (cookie && decodeURIComponent(cookie[1]));

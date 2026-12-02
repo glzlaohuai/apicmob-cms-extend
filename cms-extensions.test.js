@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const extensions = require('./src/cms-extensions.js');
 const allDisabled = Object.fromEntries(extensions.FEATURES.map(({ id }) => [id, false]));
+const startable = extensions.FEATURES.filter(({ settingOnly }) => !settingOnly);
 
 function createHarness(initial) {
     const stored = new Map();
@@ -40,14 +41,14 @@ function createHarness(initial) {
     return { win, stored, sessions, factories, starts, ticks, errors, runtimes, dispatch };
 }
 
-test('settings default to enabled and accept only known boolean switches', () => {
+test('settings honor feature defaults and accept only known boolean switches', () => {
     assert.deepEqual(extensions.normalizeSettings(null), {
         version: 1,
-        features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, moduleEditToolbar: true }
+        features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true }
     });
     assert.deepEqual(extensions.normalizeSettings({
         features: { reportBack: false, moduleTemplate: 'false', placementBulk: 0, unknown: true }
-    }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, moduleEditToolbar: true });
+    }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true });
 });
 
 test('malformed or unavailable storage does not prevent default startup', () => {
@@ -56,7 +57,7 @@ test('malformed or unavailable storage does not prevent default startup', () => 
     assert.equal(extensions.readSettings(harness.win).features.reportBack, true);
     Object.defineProperty(harness.win, 'localStorage', { get() { throw new Error('Access denied'); } });
     extensions.boot(harness.win, harness.factories);
-    assert.equal(harness.starts.length, extensions.FEATURES.length);
+    assert.equal(harness.starts.length, startable.length);
 });
 
 test('save failures are reported to the settings UI instead of silently succeeding', () => {
@@ -85,7 +86,7 @@ test('storage clearing restores defaults while unrelated changes are ignored', (
     harness.dispatch('some-other-setting');
     assert.equal(harness.starts.length, 0);
     harness.dispatch(null);
-    assert.equal(harness.starts.length, extensions.FEATURES.length);
+    assert.equal(harness.starts.length, startable.length);
 });
 
 test('duplicate script injection and non-CMS pages cannot start additional features', () => {
@@ -93,7 +94,7 @@ test('duplicate script injection and non-CMS pages cannot start additional featu
     extensions.boot(harness.win, harness.factories);
     assert.equal(harness.win.__apicmobCmsExtensionsVersion, extensions.VERSION);
     extensions.boot(harness.win, harness.factories);
-    assert.equal(harness.starts.length, extensions.FEATURES.length);
+    assert.equal(harness.starts.length, startable.length);
     const other = createHarness();
     other.win.location.hostname = 'other.example';
     extensions.boot(other.win, other.factories);
@@ -146,4 +147,19 @@ test('integration display and naming switches start and stop independently', () 
     assert.equal(harness.runtimes.integrationControl.isEnabled(), false);
     assert.equal(harness.runtimes.integrationNaming.isEnabled(), true);
     assert.deepEqual(harness.starts, ['integrationControl', 'integrationNaming']);
+});
+
+test('yesterday DAU stays off for existing settings and changes through the existing feature runtime', () => {
+    const harness = createHarness({ features: { sdkResourceReplace: true } });
+    extensions.boot(harness.win, harness.factories);
+    assert.equal(harness.runtimes.sdkResourceReplace.isFeatureEnabled('sdkResourceDau'), false);
+    assert.equal(harness.starts.includes('sdkResourceDau'), false);
+    extensions.saveSettings(harness.win, { features: { sdkResourceReplace: true, sdkResourceDau: true } });
+    harness.dispatch();
+    assert.equal(harness.runtimes.sdkResourceReplace.isFeatureEnabled('sdkResourceDau'), true);
+    assert.equal(harness.starts.includes('sdkResourceDau'), false);
+    assert.equal(extensions.readSettings(harness.win).features.sdkResourceDau, true);
+    harness.stored.clear();
+    harness.dispatch(null);
+    assert.equal(harness.runtimes.sdkResourceReplace.isFeatureEnabled('sdkResourceDau'), false);
 });

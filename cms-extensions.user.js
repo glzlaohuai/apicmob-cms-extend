@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.2.19
+// @version      1.2.20
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名，提供独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -20,7 +20,7 @@ function createCmsExtensions() {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.2.19';
+    const VERSION = '1.2.20';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const FEATURES = Object.freeze([
@@ -32,6 +32,7 @@ function createCmsExtensions() {
         Object.freeze({ id: 'integrationControl', name: '集成渠道控量展示', location: 'SDK / 集成 / 集成概览', icon: 'settings' }),
         Object.freeze({ id: 'integrationNaming', name: '集成模组渠道命名', location: 'SDK / 集成 / 集成详情', icon: 'layers' }),
         Object.freeze({ id: 'sdkResourceReplace', name: 'SDK 辅料替换', location: 'SDK / 配置 / 资源及配置详情 / 辅料与辅料2', icon: 'layers' }),
+        Object.freeze({ id: 'sdkResourceDau', name: '引用配置昨日包日活', location: 'SDK / 配置 / 资源 / 引用配置', icon: 'layers', defaultEnabled: false, settingOnly: true }),
         Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' })
     ]);
 
@@ -52,8 +53,8 @@ function createCmsExtensions() {
     function normalizeSettings(value) {
         const source = value && value.features;
         const features = {};
-        FEATURES.forEach(({ id }) => {
-            features[id] = source && typeof source[id] === 'boolean' ? source[id] : true;
+        FEATURES.forEach(({ id, defaultEnabled = true }) => {
+            features[id] = source && typeof source[id] === 'boolean' ? source[id] : defaultEnabled;
         });
         return { version: 1, features };
     }
@@ -252,12 +253,13 @@ function createCmsExtensions() {
         });
 
         function applySettings() {
-            FEATURES.forEach(({ id }) => {
-                if (started.has(id) || (!settings.features[id] && !(id === 'moduleTemplate' && hasPendingMigration(win)))) {
+            FEATURES.forEach(({ id, settingOnly }) => {
+                if (settingOnly || started.has(id) || (!settings.features[id] && !(id === 'moduleTemplate' && hasPendingMigration(win)))) {
                     return;
                 }
                 try {
-                    factories[id]({ isEnabled: () => settings.features[id], watch, right: '76px' });
+                    factories[id]({ isEnabled: () => settings.features[id],
+                        isFeatureEnabled: (featureId) => settings.features[featureId] === true, watch, right: '76px' });
                     started.add(id);
                 } catch (error) {
                     win.console.error(`[CMS 扩展] ${id} 启动失败`, error);
@@ -3876,6 +3878,10 @@ function createSdkResourceReplace() {
         .apicmob-dialog .dlg-row { display: grid; align-items: center; gap: 4px 12px; padding: 10px 12px; border-bottom: 1px solid #f0f2f5; cursor: pointer; transition: background-color .12s; }
         .apicmob-dialog .dlg-targets .dlg-row { grid-template-columns: 16px minmax(96px, .8fr) minmax(0, 1.4fr) minmax(0, 1.2fr); }
         .apicmob-dialog .dlg-refs .dlg-row { grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.2fr) 112px 140px minmax(0, 1.6fr); align-items: start; }
+        .apicmob-dialog:has(.dlg-refs.has-dau) { width: min(1200px, calc(100vw - 32px)); }
+        .apicmob-dialog .dlg-refs.has-dau .dlg-row { grid-template-columns: 16px minmax(0, 1fr) 108px minmax(0, 1.2fr) 100px 120px minmax(0, 1.6fr); }
+        .apicmob-dialog .dlg-dau { font-variant-numeric: tabular-nums; }
+        .apicmob-dialog .dlg-dau-error { color: #c45656; }
         .apicmob-dialog .dlg-row:last-child { border-bottom: none; }
         .apicmob-dialog .dlg-row:hover { background: #f5f7fa; }
         .apicmob-dialog .dlg-row:has(input:checked) { background: #ecf5ff; box-shadow: inset 3px 0 #409eff; }
@@ -3907,9 +3913,11 @@ function createSdkResourceReplace() {
         .apicmob-dialog .dlg-status.is-success { color: #529b2e; }
         .apicmob-dialog .dlg-status.is-loading::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -2px; border: 2px solid #409eff; border-right-color: transparent; border-radius: 50%; animation: apicmob-spin .8s linear infinite; }
         @media (max-width: 720px) {
-            .apicmob-dialog .dlg-targets .dlg-row, .apicmob-dialog .dlg-refs .dlg-row { grid-template-columns: 16px minmax(0, 1fr); }
+            .apicmob-dialog .dlg-targets .dlg-row, .apicmob-dialog .dlg-refs .dlg-row,
+            .apicmob-dialog .dlg-refs.has-dau .dlg-row { grid-template-columns: 16px minmax(0, 1fr); }
             .apicmob-dialog .dlg-row > :not(:first-child) { grid-column: 2; }
             .apicmob-dialog .dlg-row-head { display: none; }
+            .apicmob-dialog .dlg-dau::before { content: "昨日包日活："; color: #909399; }
             .apicmob-dialog .dlg-toolbar input[type=search] { flex: 1 1 140px; margin-left: 0; }
         }
     `;
@@ -4071,7 +4079,7 @@ function createSdkResourceReplace() {
         }
     }
 
-    function createRequest(win) {
+    function createRequest(win, service = 'sdk') {
         let version = '';
         const proto = win.XMLHttpRequest.prototype;
         const original = proto.setRequestHeader;
@@ -4080,7 +4088,8 @@ function createSdkResourceReplace() {
             return original.apply(this, arguments);
         };
         return async (path, { params, data } = {}) => {
-            const url = new URL('https://cms-sdk-api.apicmob.com/api/cms2' + path);
+            const base = service === 'cms' ? 'https://cmsapi.apicmob.com' : 'https://cms-sdk-api.apicmob.com';
+            const url = new URL(base + '/api/cms2' + path);
             Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
             const cookie = win.document.cookie.match(/(?:^|;\s*)appic_cms_main_version=([^;]+)/);
             const token = version || (cookie && decodeURIComponent(cookie[1]));
@@ -4346,6 +4355,99 @@ function createSdkResourceReplace() {
     return { DIALOG_STYLE, routeId, allRows, matchingResources, filterResources, prepareReplacement, sameBindings, createRequest, replace, boot };
 }
 
+function createSdkResourceDau() {
+    'use strict';
+
+    const REPORT_NAME = 'SDK-应用日活日报-汇总版';
+    const BASE = '/data/report';
+    const APP = 'app~id';
+    const DAU = 'sdk~dau';
+
+    function yesterday(now = Date.now()) {
+        return new Date(now + 8 * 60 * 60 * 1000 - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    }
+
+    async function readDailyActives(request, apps, date, core, canRead = () => true, onResult = () => {}) {
+        const unique = [...new Set(apps.map((app) => String(app.id)))];
+        const results = new Map();
+        if (!unique.length || !canRead()) return results;
+        const read = async (path, options) => {
+            if (!canRead()) throw new Error('日活读取已取消。');
+            const response = await request(BASE + path, options);
+            if (!canRead()) throw new Error('日活读取已取消。');
+            return response;
+        };
+        const publish = (appId, result) => {
+            if (!canRead()) return;
+            results.set(appId, { date, ...result });
+            onResult(appId, results.get(appId));
+        };
+        let report, fields, filters, appFilter, metric;
+        try {
+            const reports = await core.allRows(read, '/index');
+            const matches = reports.filter((row) => row.name === REPORT_NAME && row.status === 'active' && row.event_type === 'sdk');
+            if (matches.length !== 1) throw new Error('未找到唯一的 SDK 应用日活汇总报表。');
+            report = (await read('/detail', { params: { id: matches[0].id } })).result;
+            if (!report || report.id !== matches[0].id || report.name !== REPORT_NAME || report.status !== 'active'
+                || report.event_type !== 'sdk' || !String(report.granularity).split(',').includes('1440')) {
+                throw new Error('日活报表不支持按天查询。');
+            }
+            fields = (await read('/table/field/all', { params: { report_id: report.id } })).result;
+            filters = (await read('/data/searchable/all', { params: { report_id: report.id } })).result?.list;
+            if (!Array.isArray(fields) || !Array.isArray(filters)
+                || fields.some((field) => !field?.id || !field.name) || filters.some((filter) => !filter?.id)) {
+                throw new Error('日活报表字段或筛选项异常。');
+            }
+            const appFields = fields.filter((field) => field.name === APP && field.type === 'pivot');
+            const metrics = fields.filter((field) => field.name === DAU && field.type !== 'pivot');
+            const appFilters = filters.filter((filter) => filter.report_field_name === APP);
+            if (appFields.length !== 1 || metrics.length !== 1 || appFilters.length !== 1
+                || !(Number(metrics[0].precision) > 0)) throw new Error('日活报表缺少有效的 App 筛选或日活指标。');
+            [appFilter] = appFilters;
+            [metric] = metrics;
+        } catch (error) {
+            unique.forEach((appId) => publish(appId, { status: 'error', message: error.message }));
+            return results;
+        }
+        let next = 0;
+        async function worker() {
+            while (next < unique.length && canRead()) {
+                const appId = unique[next++];
+                try {
+                    const response = await read('/data/index', { data: {
+                        report_id: report.id, start_date: date, end_date: date, granularity: 1440,
+                        keyword: '', page: 1, size: 100, country: 'CN', count: false, ignore_granula: false,
+                        // Ask the report to aggregate other dimensions; DAU must not be summed locally.
+                        ignore_field_id: fields.filter((field) => field.type === 'pivot' && field.name !== APP).map((field) => field.id),
+                        list: filters.map((filter) => ({ id: filter.id, meta_key: filter.id === appFilter.id ? [appId] : [] }))
+                    } });
+                    const rows = response.result?.list;
+                    if (!Array.isArray(rows) || rows.length > 1 || !Number.isSafeInteger(response.count)
+                        || response.count !== rows.length || rows.some((row) => String(row[APP]) !== appId || row.date !== date)) {
+                        throw new Error('日活报表返回的 App、日期或汇总行数异常。');
+                    }
+                    if (!rows.length) {
+                        publish(appId, { status: 'empty' });
+                        continue;
+                    }
+                    const raw = rows[0][DAU];
+                    const value = Number(raw) / Number(metric.precision);
+                    if (raw === null || raw === undefined || String(raw).trim() === '' || !Number.isSafeInteger(value) || value < 0) {
+                        throw new Error('日活指标格式异常。');
+                    }
+                    publish(appId, { status: 'ok', value });
+                } catch (error) {
+                    publish(appId, { status: 'error', message: error.message });
+                }
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(4, unique.length) }, worker));
+        return results;
+    }
+
+    return { yesterday, readDailyActives };
+}
+
 function createSdkResourceUsage() {
     'use strict';
 
@@ -4541,10 +4643,11 @@ function createSdkResourceUsage() {
         return null;
     }
 
-    function boot(win, runtime, core) {
+    function boot(win, runtime, core, dau) {
         let attached;
         let state;
         let request;
+        let dauRequest;
         const active = () => runtime.isEnabled() && isResourcePage(win.location);
 
         function open(vm, displayed) {
@@ -4641,7 +4744,7 @@ function createSdkResourceUsage() {
             foot.append(status, actions);
             panel.append(make('style', core.DIALOG_STYLE), head, body, foot);
             const view = { panel, vm, loading: false, busy: false, executed: false, selected: new Set(), entries: [], target: null,
-                candidates: [], visible: 0, generation: 0 };
+                candidates: [], visible: 0, generation: 0, dauEnabled: false, dauDate: '', dauResults: new Map(), dauGeneration: 0 };
             state = view;
             const current = () => state === view && panel.open && active() && vm.isActive && !vm._isDestroyed;
             const lock = () => view.loading || view.busy || !current();
@@ -4665,12 +4768,43 @@ function createSdkResourceUsage() {
                     view.target && `已选 ${versionLabel(view.target.resource_ver)}`].filter(Boolean).join(' · ');
             }
             view.updateControls = controls;
+            function syncDau(force = false) {
+                const enabled = Boolean(dau && runtime.isFeatureEnabled?.('sdkResourceDau'));
+                const date = enabled ? dau.yesterday() : '';
+                if (!force && enabled === view.dauEnabled && date === view.dauDate) return;
+                const generation = ++view.dauGeneration;
+                view.dauEnabled = enabled;
+                view.dauDate = date;
+                view.dauResults.clear();
+                renderRefs();
+                if (!enabled || view.loading || !view.entries.length || !current()) return;
+                dauRequest ||= core.createRequest(win, 'cms');
+                const canRead = () => current() && generation === view.dauGeneration
+                    && runtime.isFeatureEnabled('sdkResourceDau');
+                dau.readDailyActives(dauRequest, view.entries.map((entry) => entry.app), date, core, canRead,
+                    (appId, result) => {
+                        if (!canRead()) return;
+                        view.dauResults.set(appId, result);
+                        renderRefs();
+                        controls();
+                    }).catch((error) => {
+                    if (!canRead()) return;
+                    view.entries.forEach((entry) => view.dauResults.set(id(entry.app.id), { status: 'error', message: error.message }));
+                    renderRefs();
+                    controls();
+                });
+            }
+            view.syncDau = syncDau;
             function renderRefs() {
+                refs.className = 'dlg-list dlg-refs' + (view.dauEnabled ? ' has-dau' : '');
                 if (!view.entries.length) {
                     refs.replaceChildren(make('div', view.loading ? '正在读取引用配置…' : '尚未读取到已确认的引用配置', 'dlg-empty'));
                     return;
                 }
-                refs.replaceChildren(headRow(['', 'App', '配置', '类型 / 状态', '引用位置 · 权重', '活跃版本（SDK · 应用 · 活跃度）']));
+                const headings = ['', 'App'];
+                if (view.dauEnabled) headings.push('昨日包日活');
+                headings.push('配置', '类型 / 状态', '引用位置 · 权重', '活跃版本（SDK · 应用 · 活跃度）');
+                refs.replaceChildren(headRow(headings));
                 for (const entry of view.entries) {
                     const reason = unavailable(entry, view.definition);
                     const row = make('label', undefined, reason ? 'dlg-row is-unavailable' : 'dlg-row');
@@ -4705,7 +4839,17 @@ function createSdkResourceUsage() {
                         line.title = [version.bundle_id, version.hash, id(version.id)].filter(Boolean).join(' / ');
                         versions.append(line);
                     });
-                    row.append(checkbox, app, config, kind, locations, versions);
+                    row.append(checkbox, app);
+                    if (view.dauEnabled) {
+                        const daily = view.dauResults.get(id(entry.app.id));
+                        const text = daily?.status === 'ok' ? daily.value.toLocaleString('zh-CN')
+                            : daily?.status === 'empty' ? '无数据' : daily?.status === 'error' ? '读取失败' : '读取中…';
+                        const cell = make('span', text, 'dlg-dau' + (daily?.status === 'error' ? ' dlg-dau-error' : ''));
+                        cell.setAttribute('aria-label', `昨日包日活：${text}`);
+                        cell.title = `${view.dauDate}（上海时间） / SDK-应用日活日报-汇总版${daily?.message ? '：' + daily.message : ''}`;
+                        row.append(cell);
+                    }
+                    row.append(config, kind, locations, versions);
                     if (reason) row.append(make('span', reason, 'dlg-reason'));
                     refs.append(row);
                 }
@@ -4766,6 +4910,8 @@ function createSdkResourceUsage() {
                 const generation = ++view.generation;
                 const canRead = () => current() && generation === view.generation;
                 view.loading = true;
+                view.dauGeneration++;
+                view.dauResults.clear();
                 view.executed = false;
                 view.selected.clear();
                 view.target = null;
@@ -4803,6 +4949,7 @@ function createSdkResourceUsage() {
                     if (generation === view.generation) {
                         renderRefs();
                         renderCandidates();
+                        syncDau(true);
                     }
                     controls();
                 }
@@ -4851,6 +4998,7 @@ function createSdkResourceUsage() {
                             errors.replaceChildren();
                             data.issues.forEach((issue) => errors.append(make('p', issue)));
                             renderRefs();
+                            syncDau(true);
                         } catch (error) {
                             errors.append(make('p', `替换后刷新失败：${error.message}`));
                         }
@@ -4875,6 +5023,7 @@ function createSdkResourceUsage() {
                 if (!table._isDestroyed) table.refreshColumn();
             }
             if (state && !state.busy && !state.executed && (!active() || state.vm._isDestroyed || !state.vm.isActive)) state.panel.close();
+            state?.syncDau();
             state?.updateControls();
             if (!found || attached) return;
             const { table, column, vm } = found;
@@ -5210,7 +5359,7 @@ function createSdkIntegration() {
         sdkResourceReplace: (runtime) => {
             const core = createSdkResourceReplace();
             core.boot(window, runtime);
-            createSdkResourceUsage().boot(window, runtime, core);
+            createSdkResourceUsage().boot(window, runtime, core, createSdkResourceDau());
         },
         integrationControl: (runtime) => createSdkIntegration().bootOverview(window, runtime),
         integrationNaming: (runtime) => createSdkIntegration().bootNaming(window, runtime)

@@ -11,7 +11,7 @@
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.2.19';
+    const VERSION = '1.2.20';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const FEATURES = Object.freeze([
@@ -23,6 +23,7 @@
         Object.freeze({ id: 'integrationControl', name: '集成渠道控量展示', location: 'SDK / 集成 / 集成概览', icon: 'settings' }),
         Object.freeze({ id: 'integrationNaming', name: '集成模组渠道命名', location: 'SDK / 集成 / 集成详情', icon: 'layers' }),
         Object.freeze({ id: 'sdkResourceReplace', name: 'SDK 辅料替换', location: 'SDK / 配置 / 资源及配置详情 / 辅料与辅料2', icon: 'layers' }),
+        Object.freeze({ id: 'sdkResourceDau', name: '引用配置昨日包日活', location: 'SDK / 配置 / 资源 / 引用配置', icon: 'layers', defaultEnabled: false, settingOnly: true }),
         Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' })
     ]);
 
@@ -43,8 +44,8 @@
     function normalizeSettings(value) {
         const source = value && value.features;
         const features = {};
-        FEATURES.forEach(({ id }) => {
-            features[id] = source && typeof source[id] === 'boolean' ? source[id] : true;
+        FEATURES.forEach(({ id, defaultEnabled = true }) => {
+            features[id] = source && typeof source[id] === 'boolean' ? source[id] : defaultEnabled;
         });
         return { version: 1, features };
     }
@@ -243,12 +244,13 @@
         });
 
         function applySettings() {
-            FEATURES.forEach(({ id }) => {
-                if (started.has(id) || (!settings.features[id] && !(id === 'moduleTemplate' && hasPendingMigration(win)))) {
+            FEATURES.forEach(({ id, settingOnly }) => {
+                if (settingOnly || started.has(id) || (!settings.features[id] && !(id === 'moduleTemplate' && hasPendingMigration(win)))) {
                     return;
                 }
                 try {
-                    factories[id]({ isEnabled: () => settings.features[id], watch, right: '76px' });
+                    factories[id]({ isEnabled: () => settings.features[id],
+                        isFeatureEnabled: (featureId) => settings.features[featureId] === true, watch, right: '76px' });
                     started.add(id);
                 } catch (error) {
                     win.console.error(`[CMS 扩展] ${id} 启动失败`, error);

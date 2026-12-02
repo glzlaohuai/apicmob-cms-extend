@@ -253,7 +253,7 @@ test('resource entry is appended without losing native distribution actions and 
     assert.equal(column.width, '150');
 });
 
-function dialogHarness(request) {
+function dialogHarness(request, options = {}) {
     class Element {
         constructor(tag, value = '') {
             this.tag = tag;
@@ -285,13 +285,18 @@ function dialogHarness(request) {
         createElement: (tag) => new Element(tag), createTextNode: (text) => new Element('#text', text)
     } };
     let sync;
-    usage.boot(win, { isEnabled: () => true, watch: (callback) => { sync = callback; } }, { ...core, createRequest: () => request });
+    const services = [];
+    usage.boot(win, { isEnabled: () => true, isFeatureEnabled: () => options.enabled?.() ?? false,
+        watch: (callback) => { sync = callback; } }, { ...core, createRequest: (_win, service = 'sdk') => {
+        services.push(service);
+        return request;
+    } }, options.dau);
     sync();
     const h = (tag, props, children) => ({ tag, props, children });
     column.slots.default({ row: source }, h)[0].props.on.click({ stopPropagation() {} });
     const panel = body.children[0];
     const find = (predicate) => panel.all().find(predicate);
-    return { win, panel, sync, find, button: (text) => find((el) => el.tag === 'button' && el.textContent.startsWith(text)) };
+    return { win, panel, sync, find, services, button: (text) => find((el) => el.tag === 'button' && el.textContent.startsWith(text)) };
 }
 
 test('dialog locks duplicate submissions and close attempts, then retains partial results after navigation', async () => {
@@ -357,4 +362,47 @@ test('dialog keeps IDs out of visible text and drops a target hidden by the filt
     filter.oninput();
     assert.equal(target().checked, false);
     assert.equal(submit.disabled, true);
+});
+
+test('DAU defaults off, toggles live and never changes selection or accepts stale report results', async () => {
+    let enabled = false;
+    const reads = [];
+    const dau = {
+        yesterday: () => '2026-11-30',
+        readDailyActives: async (_request, _apps, _date, _core, canRead, onResult) => { reads.push({ canRead, onResult }); }
+    };
+    const ui = dialogHarness(fixture().request, { enabled: () => enabled, dau });
+    await new Promise(setImmediate);
+    const refs = () => ui.find((el) => el['aria-label'] === '引用配置列表').textContent;
+    assert.doesNotMatch(refs(), /昨日包日活/);
+    assert.deepEqual(ui.services, ['sdk']);
+    assert.equal(reads.length, 0);
+    const config = ui.find((el) => el.dataset.choice === 'config');
+    const label = config['aria-label'];
+    config.checked = true;
+    config.onchange();
+    enabled = true;
+    ui.sync();
+    assert.match(refs(), /昨日包日活/);
+    assert.deepEqual(ui.services, ['sdk', 'cms']);
+    assert.equal(reads.length, 1);
+    reads[0].onResult('app-1', { date: '2026-11-30', status: 'ok', value: 8125 });
+    assert.equal(ui.panel.all().filter((el) => el.className === 'dlg-dau' && el.textContent === '8,125').length, 2);
+    assert.equal(ui.find((el) => el['aria-label'] === label).checked, true);
+    enabled = false;
+    ui.sync();
+    assert.equal(reads[0].canRead(), false);
+    assert.doesNotMatch(refs(), /昨日包日活|8,125/);
+    enabled = true;
+    ui.sync();
+    assert.equal(reads.length, 2);
+    reads[0].onResult('app-1', { status: 'ok', value: 99999 });
+    assert.doesNotMatch(refs(), /99,999/);
+    reads[1].onResult('app-1', { status: 'error', message: 'report unavailable' });
+    assert.match(ui.panel.textContent, /读取失败/);
+    assert.equal(ui.find((el) => el['aria-label'] === label).disabled, false);
+    assert.equal(ui.find((el) => el['aria-label'] === label).checked, true);
+    assert.match(ui.find((el) => el.className === 'dlg-dau dlg-dau-error').title, /2026-11-30.*report unavailable/);
+    ui.button('关闭').onclick();
+    assert.equal(reads[1].canRead(), false);
 });

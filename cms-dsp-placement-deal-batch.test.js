@@ -557,3 +557,62 @@ test('a row without a usable price is never submitted', async () => {
     assert.ok(rows.every((row) => row.state === 'failed' && /写入前复查失败：交易价格无效/.test(row.reason)));
     assert.equal(backend.state.calls.length, 0);
 });
+
+test('reading reports every step so its progress can be shown', async () => {
+    const backend = createBackend();
+    const events = [];
+    await load(backend, [], { onProgress: (info) => events.push(info) });
+    assert.deepEqual(events, [
+        { stage: 'supply' },
+        { stage: 'placements', loaded: 0 },
+        { stage: 'placements', loaded: 4 },
+        { stage: 'deals', done: 0, total: 4 },
+        { stage: 'deals', done: 1, total: 4 },
+        { stage: 'deals', done: 2, total: 4 },
+        { stage: 'deals', done: 3, total: 4 },
+        { stage: 'deals', done: 4, total: 4 },
+        { stage: 'ssp', loaded: 0 },
+        { stage: 'ssp', loaded: 4 }
+    ]);
+
+    const many = createBackend();
+    many.state.placements = Array.from({ length: 250 }, (_, index) => ({ id: `m${index}`, supply_id: 's1', supply_app_id: 'a1', name: `P${index}`, placement_id: `9${index}` }));
+    const paged = [];
+    await load(many, [], { onProgress: (info) => paged.push(info) });
+    assert.deepEqual(paged.filter((info) => info.stage === 'placements').map((info) => info.loaded), [0, 100, 200, 250]);
+    const deals = paged.filter((info) => info.stage === 'deals');
+    assert.deepEqual(deals.map((info) => info.done), Array.from({ length: 251 }, (_, index) => index));
+    assert.ok(deals.every((info) => info.total === 250));
+});
+
+test('progress counts placements whose deals could not be read and skips steps that do not run', async () => {
+    const flaky = createBackend(({ path, options }) => {
+        if (path === core.PATHS.deals && options.params.supply_placement_id === 'd2') throw new Error('网络错误');
+        return undefined;
+    });
+    const events = [];
+    await load(flaky, [], { onProgress: (info) => events.push(info) });
+    assert.deepEqual(events.filter((info) => info.stage === 'deals').pop(), { stage: 'deals', done: 4, total: 4 });
+
+    const done = createBackend();
+    done.state.placements = done.state.placements.filter((item) => item.id === 'd3');
+    const configured = [];
+    await load(done, [], { onProgress: (info) => configured.push(info.stage) });
+    assert.deepEqual(configured, ['supply', 'placements', 'placements', 'deals', 'deals']);
+
+    const empty = createBackend();
+    empty.state.placements = [];
+    const none = [];
+    assert.deepEqual((await load(empty, [], { onProgress: (info) => none.push(info) })).rows, []);
+    assert.deepEqual(none, [{ stage: 'supply' }, { stage: 'placements', loaded: 0 }, { stage: 'placements', loaded: 0 }, { stage: 'deals', done: 0, total: 0 }]);
+
+    const stopped = [];
+    let allowed = true;
+    const cancelled = createBackend();
+    await assert.rejects(load(cancelled, [], { canContinue: () => allowed, onProgress: (info) => {
+        stopped.push(info.stage);
+        if (info.stage === 'deals') allowed = false;
+    } }), /已取消/);
+    assert.equal(stopped.includes('ssp'), false);
+    assert.equal(cancelled.paths(core.PATHS.sspPlacements).length, 0);
+});

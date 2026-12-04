@@ -11,9 +11,10 @@
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.2.21';
+    const VERSION = '1.3.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
+    const DEFAULT_HOST = 'cms.apicmob.com';
     const versionSources = new WeakMap();
     const FEATURES = Object.freeze([
         Object.freeze({ id: 'sessionGuard', name: '登录态临时保护', location: '全站 / 自动退出前复核登录状态', icon: 'shield-check' }),
@@ -25,8 +26,21 @@
         Object.freeze({ id: 'integrationNaming', name: '集成模组渠道命名', location: 'SDK / 集成 / 集成详情', icon: 'layers' }),
         Object.freeze({ id: 'sdkResourceReplace', name: 'SDK 辅料替换', location: 'SDK / 配置 / 资源及配置详情 / 辅料与辅料2', icon: 'layers' }),
         Object.freeze({ id: 'sdkResourceDau', name: '引用配置昨日包日活', location: 'SDK / 配置 / 资源 / 引用配置', icon: 'layers', defaultEnabled: false, settingOnly: true }),
-        Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' })
+        Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' }),
+        Object.freeze({ id: 'dspDealBatch', name: 'DSP 广告位批量优选交易', location: 'DSP / 流量管理 / 广告位', icon: 'layers', host: 'cms-dsp.apicmob.com' })
     ]);
+    // Each CMS site keeps its own localStorage, so a feature belongs to exactly one host.
+    const HOSTS = Object.freeze([...new Set(FEATURES.map(({ host = DEFAULT_HOST }) => host))]);
+
+    function siteHost(win) {
+        const hostname = win && win.location && win.location.hostname;
+        return HOSTS.includes(hostname) ? hostname : DEFAULT_HOST;
+    }
+
+    function featuresFor(win) {
+        const current = siteHost(win);
+        return FEATURES.filter(({ host = DEFAULT_HOST }) => host === current);
+    }
 
     // Lucide icons (ISC license); kept inline so the userscript works without a CDN.
     const ICON_PATHS = {
@@ -65,8 +79,8 @@
         return settings;
     }
 
-    function settingsUrl() {
-        return `https://cms.apicmob.com/?${SETTINGS_PARAM}=1`;
+    function settingsUrl(win) {
+        return `https://${siteHost(win)}/?${SETTINGS_PARAM}=1`;
     }
 
     function isSettingsPage(location) {
@@ -86,8 +100,8 @@
                 let cms = false;
                 try {
                     const target = new URL(url, 'https://cms.apicmob.com/');
-                    cms = ['https://cmsapi.apicmob.com', 'https://cms-sdk-api.apicmob.com', 'https://cms-ssp-api.apicmob.com']
-                        .includes(target.origin) && target.pathname.startsWith('/api/cms2/');
+                    cms = ['https://cmsapi.apicmob.com', 'https://cms-sdk-api.apicmob.com', 'https://cms-ssp-api.apicmob.com',
+                        'https://cms-dsp-api.apicmob.com'].includes(target.origin) && target.pathname.startsWith('/api/cms2/');
                 } catch { /* An invalid URL must not change the captured CMS version. */ }
                 requests.set(this, cms);
                 return result;
@@ -116,6 +130,8 @@
         }
         const root = host.attachShadow({ mode: 'open' });
         const settings = readSettings(win);
+        const site = siteHost(win);
+        const features = featuresFor(win);
         root.innerHTML = `
             <style>
                 :host { display: block; min-height: 100vh; background: #f7f8fa; color: #25292e; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: 0; color-scheme: light; }
@@ -171,13 +187,13 @@
             </style>
             <header class="topbar">
                 <div class="brand"><span class="brand-mark">${icon('settings')}</span><span class="brand-name">CMS 扩展</span></div>
-                <a class="back" href="https://cms.apicmob.com/">${icon('arrow-left')}<span>返回 CMS</span></a>
+                <a class="back" href="https://${site}/">${icon('arrow-left')}<span>${site === DEFAULT_HOST ? '返回 CMS' : '返回 DSP'}</span></a>
             </header>
             <main>
                 <div class="heading"><h1>功能设置</h1><span class="count" data-count></span></div>
                 <div class="section-head"><span>功能</span><span>启用状态</span></div>
                 <div role="group" aria-label="功能开关">
-                    ${FEATURES.map((feature) => `
+                    ${features.map((feature) => `
                         <label class="feature" for="${feature.id}">
                             <span class="feature-icon">${icon(feature.icon)}</span>
                             <span><span class="feature-name">${feature.name}</span><span class="feature-location">${feature.location}</span></span>
@@ -188,16 +204,16 @@
             </main>`;
 
         function render(next) {
-            FEATURES.forEach(({ id }) => {
+            features.forEach(({ id }) => {
                 root.getElementById(id).checked = next.features[id];
                 root.querySelector(`[data-state="${id}"]`).textContent = next.features[id] ? '已启用' : '已关闭';
             });
-            const count = FEATURES.filter(({ id }) => next.features[id]).length;
-            root.querySelector('[data-count]').textContent = `${count} / ${FEATURES.length} 已启用`;
+            const count = features.filter(({ id }) => next.features[id]).length;
+            root.querySelector('[data-count]').textContent = `${count} / ${features.length} 已启用`;
         }
 
         render(settings);
-        FEATURES.forEach(({ id }) => {
+        features.forEach(({ id }) => {
             root.getElementById(id).addEventListener('change', (event) => {
                 const status = root.querySelector('.save-status');
                 try {
@@ -236,7 +252,7 @@
     }
 
     function boot(win, factories) {
-        if (win.location.hostname !== 'cms.apicmob.com' || win.__apicmobCmsExtensions) {
+        if (!HOSTS.includes(win.location.hostname) || win.__apicmobCmsExtensions) {
             return;
         }
         win.__apicmobCmsExtensions = true;
@@ -283,8 +299,9 @@
             }
         });
 
+        const siteFeatures = featuresFor(win);
         function applySettings() {
-            FEATURES.forEach(({ id, settingOnly }) => {
+            siteFeatures.forEach(({ id, settingOnly }) => {
                 if (settingOnly || started.has(id) || (!settings.features[id] && !(id === 'moduleTemplate' && hasPendingMigration(win)))) {
                     return;
                 }
@@ -312,7 +329,7 @@
             host.id = 'apicmob-cms-extensions-launcher';
             host.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:99998;width:40px;height:40px;';
             const root = host.attachShadow({ mode: 'open' });
-            root.innerHTML = `<style>:host { color-scheme: light; } a { display:grid;place-items:center;box-sizing:border-box;width:40px;height:40px;color:#4b5e74;background:#fff;border:1px solid #dce2e9;border-radius:6px;box-shadow:0 2px 8px #0001; } a:hover { color:#2563b8;border-color:#82afe2; } a:focus-visible { outline:3px solid #a2c7f0;outline-offset:2px; }</style><a href="${settingsUrl()}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}</a>`;
+            root.innerHTML = `<style>:host { color-scheme: light; } a { display:grid;place-items:center;box-sizing:border-box;width:40px;height:40px;color:#4b5e74;background:#fff;border:1px solid #dce2e9;border-radius:6px;box-shadow:0 2px 8px #0001; } a:hover { color:#2563b8;border-color:#82afe2; } a:focus-visible { outline:3px solid #a2c7f0;outline-offset:2px; }</style><a href="${settingsUrl(win)}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}</a>`;
             document.body.appendChild(host);
 
             ['pushState', 'replaceState'].forEach((method) => {
@@ -330,5 +347,5 @@
         });
     }
 
-    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
+    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, HOSTS, featuresFor, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
 });

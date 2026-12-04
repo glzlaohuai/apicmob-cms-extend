@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const extensions = require('./src/cms-extensions.js');
 const allDisabled = Object.fromEntries(extensions.FEATURES.map(({ id }) => [id, false]));
-const startable = extensions.FEATURES.filter(({ settingOnly }) => !settingOnly);
+const startable = extensions.FEATURES.filter(({ settingOnly, host }) => !settingOnly && !host);
 
 function createHarness(initial) {
     const stored = new Map();
@@ -44,11 +44,11 @@ function createHarness(initial) {
 test('settings honor feature defaults and accept only known boolean switches', () => {
     assert.deepEqual(extensions.normalizeSettings(null), {
         version: 1,
-        features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true }
+        features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true }
     });
     assert.deepEqual(extensions.normalizeSettings({
         features: { reportBack: false, moduleTemplate: 'false', placementBulk: 0, unknown: true }
-    }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true });
+    }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true });
 });
 
 test('malformed or unavailable storage does not prevent default startup', () => {
@@ -101,6 +101,30 @@ test('duplicate script injection and non-CMS pages cannot start additional featu
     assert.equal(other.starts.length, 0);
 });
 
+test('each site starts only its own features and keeps its own switches', () => {
+    const dsp = createHarness();
+    dsp.win.location.hostname = 'cms-dsp.apicmob.com';
+    extensions.boot(dsp.win, dsp.factories);
+    assert.deepEqual(dsp.starts, ['dspDealBatch']);
+    assert.equal(dsp.runtimes.dspDealBatch.isEnabled(), true);
+    extensions.saveSettings(dsp.win, { features: { dspDealBatch: false } });
+    dsp.dispatch();
+    assert.equal(dsp.runtimes.dspDealBatch.isEnabled(), false);
+    assert.deepEqual(dsp.starts, ['dspDealBatch']);
+
+    const off = createHarness({ features: { dspDealBatch: false } });
+    off.win.location.hostname = 'cms-dsp.apicmob.com';
+    extensions.boot(off.win, off.factories);
+    assert.deepEqual(off.starts, []);
+
+    const cms = createHarness();
+    extensions.boot(cms.win, cms.factories);
+    assert.equal(cms.starts.includes('dspDealBatch'), false);
+    assert.deepEqual(extensions.featuresFor(dsp.win).map(({ id }) => id), ['dspDealBatch']);
+    assert.equal(extensions.featuresFor(cms.win).some(({ id }) => id === 'dspDealBatch'), false);
+    assert.equal(extensions.featuresFor({ location: { hostname: '' } }).length, extensions.FEATURES.length - 1);
+});
+
 test('one failed feature does not prevent other features from starting or updating', () => {
     const harness = createHarness();
     harness.factories.reportBack = () => { throw new Error('Failed to boot'); };
@@ -136,6 +160,10 @@ test('settings links use a separate page without taking over CMS hash routes', (
     assert.equal(extensions.isSettingsPage(url), true);
     assert.equal(extensions.isSettingsPage({ search: '' }), false);
     assert.equal(extensions.isSettingsPage({ search: '?apicmob-cms-settings=0' }), false);
+    const dsp = new URL(extensions.settingsUrl({ location: { hostname: 'cms-dsp.apicmob.com' } }));
+    assert.equal(dsp.origin, 'https://cms-dsp.apicmob.com');
+    assert.equal(extensions.isSettingsPage(dsp), true);
+    assert.equal(new URL(extensions.settingsUrl({ location: { hostname: 'other.example' } })).origin, 'https://cms.apicmob.com');
 });
 
 test('integration display and naming switches start and stop independently', () => {
@@ -227,11 +255,11 @@ test('the shared version observer is installed once and only accepts headers sen
         request.setRequestHeader('x-token', '9.0.0');
         assert.equal(getVersion(), '8.3.2');
     }
-    for (const host of ['cmsapi', 'cms-ssp-api', 'cms-sdk-api']) {
+    ['cmsapi', 'cms-ssp-api', 'cms-sdk-api', 'cms-dsp-api'].forEach((host, index) => {
         request.open('GET', `https://${host}.apicmob.com/api/cms2/list`);
-        request.setRequestHeader('x-token', '8.3.3');
-        assert.equal(getVersion(), '8.3.3');
-    }
+        request.setRequestHeader('x-token', `8.4.${index}`);
+        assert.equal(getVersion(), `8.4.${index}`);
+    });
     assert.equal(calls[0][1], request);
     assert.deepEqual(calls[0].slice(2), ['GET', 'https://cms-sdk-api.apicmob.com/api/cms2/sdk/resource/index', true]);
 });

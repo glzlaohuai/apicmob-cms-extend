@@ -1,6 +1,6 @@
 {
   "name": "apicmob-cms-extend",
-  "version": "1.2.21",
+  "version": "1.3.0",
   "private": true,
   "scripts": {
     "build": "node scripts/build.js",

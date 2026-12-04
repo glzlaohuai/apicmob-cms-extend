@@ -202,9 +202,9 @@
         const guard = () => {
             if (!canContinue()) throw new Error('读取已取消。');
         };
+        // No app filter reads every app of the supply, like the page's own empty "应用" filter.
         const appIds = [...new Set((options.appIds || []).map((id) => cleanText(id)).filter(Boolean))];
         if (isBlank(supplyId)) throw new Error('缺少流量 ID，请从流量管理进入该页面。');
-        if (!appIds.length) throw new Error('请至少勾选一个应用。');
 
         const supply = (await request('dsp', PATHS.supply, { params: { id: supplyId } })).result;
         if (!supply || String(supply.id) !== String(supplyId)) throw new Error('流量详情与当前页面不一致。');
@@ -215,8 +215,8 @@
             { supply_id: supplyId, supply_app_id: appIds.join(','), keyword: '' }, 'DSP 广告位');
         placements.forEach((item) => {
             if ((!isBlank(item.supply_id) && String(item.supply_id) !== String(supplyId))
-                || (!isBlank(item.supply_app_id) && !appIds.includes(String(item.supply_app_id)))) {
-                throw new Error('DSP 广告位列表包含未勾选应用或其他流量的记录，已停止。');
+                || (appIds.length && !isBlank(item.supply_app_id) && !appIds.includes(String(item.supply_app_id)))) {
+                throw new Error('DSP 广告位列表包含其他流量或筛选范围以外应用的记录，已停止。');
             }
         });
         const rows = placements.map((item) => ({
@@ -424,24 +424,6 @@
             return `${formatTime(period.validFrom)} ~ ${formatTime(period.validTo)}`;
         }
 
-        // The page's own "应用" filter only pre-checks the list; the feature works without it.
-        function pageSelectedApps() {
-            const pane = doc.getElementById('pane-placement');
-            const starts = pane ? [pane.querySelector('form'), pane.firstElementChild] : [];
-            for (const start of starts) {
-                let element = start;
-                while (element && !element.__vue__ && element !== pane) element = element.parentElement;
-                let vm = element && element.__vue__;
-                for (let depth = 0; vm && depth < 12; depth += 1, vm = vm.$parent) {
-                    if (vm.$options && vm.$options.name === 'supply-placement') {
-                        const ids = vm.form && vm.form.supply_app_id;
-                        return Array.isArray(ids) ? ids.map(String) : [];
-                    }
-                }
-            }
-            return [];
-        }
-
         function injectStyle() {
             if (doc.getElementById(STYLE_ID)) return;
             const style = doc.createElement('style');
@@ -458,7 +440,10 @@
                 .adb-close:hover { color: #1677ff; }
                 .adb-meta { display: flex; flex-wrap: wrap; gap: 4px 24px; color: #606266; }
                 .adb-meta strong { color: #303133; font-weight: 600; }
-                .adb-apps-head { display: flex; align-items: center; gap: 12px; margin: 16px 0 8px; font-weight: 600; color: #606266; }
+                .adb-filter { margin-top: 14px; }
+                .adb-filter summary { color: #606266; font-weight: 600; cursor: pointer; }
+                .adb-filter summary .adb-sub { margin-left: 10px; font-weight: 400; }
+                .adb-filter-actions { margin: 8px 0; }
                 .adb-link { border: 0; padding: 0; background: none; color: #1677ff; cursor: pointer; font: inherit; }
                 .adb-link:disabled { color: #c0c4cc; cursor: not-allowed; }
                 .adb-apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 16px; max-height: 148px; padding: 10px 12px; overflow: auto; border: 1px solid #ebeef5; border-radius: 4px; }
@@ -508,7 +493,7 @@
             injectStyle();
             const state = {
                 supplyId: supplyId(), closed: false, running: false, loading: false, finished: false,
-                apps: [], selected: new Set(), result: null, load: 0
+                apps: [], appsError: '', selected: new Set(), result: null, load: 0
             };
             const mask = doc.createElement('div');
             mask.id = MODAL_ID;
@@ -518,11 +503,11 @@
                     <div class="adb-head"><span>批量设置优选交易</span><button type="button" class="adb-close" aria-label="关闭">×</button></div>
                     <div class="adb-body">
                         <div class="adb-meta" data-role="meta"></div>
-                        <div class="adb-apps-head"><span>应用</span>
-                            <button type="button" class="adb-link" data-role="all">全选</button>
-                            <button type="button" class="adb-link" data-role="none">清空</button>
-                            <span class="adb-sub" data-role="app-count"></span></div>
-                        <div class="adb-apps" data-role="apps"></div>
+                        <details class="adb-filter">
+                            <summary>按应用筛选（可选）<span class="adb-sub" data-role="app-count"></span></summary>
+                            <div class="adb-filter-actions"><button type="button" class="adb-link" data-role="clear">清空筛选</button></div>
+                            <div class="adb-apps" data-role="apps"></div>
+                        </details>
                         <div class="adb-message" role="status" aria-live="polite" data-role="message"></div>
                         <div data-role="table"></div>
                     </div>
@@ -540,6 +525,7 @@
             const alive = () => !state.closed && enabled() && isTargetPage() && supplyId() === state.supplyId;
             const readyRows = () => (state.result ? state.result.rows.filter((row) => row.state === 'ready') : []);
             const checkedRows = () => readyRows().filter((row) => row.checked);
+            const scopeText = (count) => (count ? `所选 ${count} 个应用` : '全部应用');
 
             function setMessage(text, isError) {
                 find('message').textContent = text || '';
@@ -557,7 +543,7 @@
                 find('apps').innerHTML = state.apps.length ? state.apps.map((app) => `
                     <label class="adb-check"><input type="checkbox" data-app="${esc(app.id)}"${state.selected.has(String(app.id)) ? ' checked' : ''}>
                         <span>${esc(app.name || app.id)}${app.bundle_id ? `<br><span class="adb-sub">${esc(app.bundle_id)}</span>` : ''}</span></label>`).join('')
-                    : '<span class="adb-sub">暂无应用</span>';
+                    : `<span class="adb-sub">${state.appsError ? `应用列表读取失败：${esc(state.appsError)}，仍按全部应用读取。` : '暂无应用'}</span>`;
             }
 
             function renderTable() {
@@ -589,13 +575,15 @@
 
             function sync() {
                 const locked = state.running || state.loading;
-                find('app-count').textContent = `已选 ${state.selected.size} / ${state.apps.length}`;
-                mask.querySelectorAll('[data-app], [data-role="all"], [data-role="none"]').forEach((node) => { node.disabled = locked; });
+                find('app-count').textContent = state.selected.size ? `已选 ${state.selected.size} / ${state.apps.length} 个应用` : '全部应用';
+                // The filter stays editable during a read, so a long read of every app can be narrowed.
+                mask.querySelectorAll('[data-app]').forEach((node) => { node.disabled = state.running; });
+                find('clear').disabled = state.running || !state.selected.size;
                 mask.querySelectorAll('[data-row], [data-role="check-all"]').forEach((node) => {
                     node.disabled = locked || state.finished || (node.dataset.role === 'check-all' && !readyRows().length);
                 });
-                loadButton.disabled = locked || !state.selected.size;
-                loadButton.firstChild.textContent = state.result ? '重新读取' : '读取未设置位置';
+                loadButton.disabled = locked;
+                loadButton.firstChild.textContent = state.loading ? '读取中…' : state.result ? '重新读取' : '读取未设置位置';
                 const count = checkedRows().length;
                 runButton.disabled = locked || state.finished || !count;
                 runButton.firstChild.textContent = state.running ? '设置中…' : `开始设置（${count}）`;
@@ -610,40 +598,45 @@
                 sync();
             }
 
-            // A different app selection makes the listed placements stale.
+            // A different filter makes the listed placements stale and abandons a read still in flight.
             function resetResult() {
                 state.load += 1;
+                state.loading = false;
                 state.result = null;
                 state.finished = false;
-                setMessage('', false);
+                setMessage(`应用筛选已更改，点击“读取未设置位置”读取${scopeText(state.selected.size)}。`, false);
                 renderTable();
                 sync();
             }
 
             async function load() {
-                if (state.loading || state.running || !state.selected.size) return;
+                if (state.loading || state.running) return;
                 const ticket = state.load += 1;
+                const current = () => !state.closed && ticket === state.load;
+                const appIds = [...state.selected];
                 state.loading = true;
                 state.result = null;
                 state.finished = false;
-                setMessage('正在读取广告位、已有优选交易和 SSP 价格…', false);
+                setMessage(`正在读取${scopeText(appIds.length)}的广告位、已有优选交易和 SSP 价格…`, false);
                 renderTable();
                 sync();
                 try {
                     const result = await loadCandidates({ request, supplyId: state.supplyId,
-                        appIds: [...state.selected], canContinue: () => alive() && ticket === state.load });
-                    if (state.closed || ticket !== state.load) return;
+                        appIds, canContinue: () => alive() && current() });
+                    if (!current()) return;
                     result.rows.forEach((row) => { row.checked = row.state === 'ready'; });
                     state.result = result;
                     const count = (name) => result.rows.filter((row) => row.state === name).length;
-                    setMessage(`共 ${result.total} 个广告位：已有优选交易 ${result.existing} 个（已排除），可设置 ${count('ready')} 个，`
+                    setMessage(`${scopeText(appIds.length)}共 ${result.total} 个广告位：已有优选交易 ${result.existing} 个（已排除），可设置 ${count('ready')} 个，`
                         + `无法设置 ${count('blocked')} 个，读取失败 ${count('error')} 个。`, false);
                 } catch (error) {
-                    if (state.closed || ticket !== state.load) return;
-                    setMessage(error.message, true);
+                    if (current()) setMessage(error.message, true);
                 } finally {
-                    if (ticket === state.load) state.loading = false;
-                    if (!state.closed) render();
+                    // An abandoned read must not release the lock of the read that replaced it.
+                    if (current()) {
+                        state.loading = false;
+                        render();
+                    }
                 }
             }
 
@@ -694,12 +687,7 @@
                     sync();
                 }
             });
-            find('all').addEventListener('click', () => {
-                state.selected = new Set(state.apps.map((app) => String(app.id)));
-                renderApps();
-                resetResult();
-            });
-            find('none').addEventListener('click', () => {
+            find('clear').addEventListener('click', () => {
                 state.selected = new Set();
                 renderApps();
                 resetResult();
@@ -714,17 +702,16 @@
             state.loading = true;
             setMessage('正在读取应用列表…', false);
             sync();
+            // The app list only feeds the optional filter, so the read goes ahead without it.
             readApps(request, state.supplyId).then((apps) => {
-                if (state.closed) return;
                 state.apps = apps;
-                const known = new Set(apps.map((app) => String(app.id)));
-                state.selected = new Set(pageSelectedApps().filter((id) => known.has(id)));
-                setMessage(apps.length ? '勾选应用后点击“读取未设置位置”。' : '当前流量下没有应用。', false);
             }, (error) => {
-                if (!state.closed) setMessage(`读取应用列表失败：${error.message}`, true);
-            }).finally(() => {
+                state.appsError = error.message;
+            }).then(() => {
+                if (state.closed) return;
                 state.loading = false;
-                if (!state.closed) render();
+                renderApps();
+                load();
             });
         }
 

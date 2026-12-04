@@ -42,7 +42,8 @@ function createBackend(intercept) {
         if (service === 'dsp' && path === core.PATHS.apps) return { code: 200, result: { list: state.apps } };
         if (service === 'dsp' && path === core.PATHS.placements) {
             const ids = params.supply_app_id.split(',');
-            return page(state.placements.filter((item) => item.supply_id === params.supply_id && ids.includes(item.supply_app_id)), params);
+            return page(state.placements.filter((item) => item.supply_id === params.supply_id
+                && (params.supply_app_id === '' || ids.includes(item.supply_app_id))), params);
         }
         if (service === 'dsp' && path === core.PATHS.deals) {
             const list = state.deals.get(String(params.supply_placement_id)) || [];
@@ -66,7 +67,7 @@ function createBackend(intercept) {
 }
 
 const authError = () => Object.assign(new Error('登录态失效'), { auth: true });
-const load = (backend, appIds = ['a1', 'a2'], extra = {}) => core.loadCandidates({ request: backend.request, supplyId: 's1', appIds, ...extra });
+const load = (backend, appIds = [], extra = {}) => core.loadCandidates({ request: backend.request, supplyId: 's1', appIds, ...extra });
 const byId = (rows) => Object.fromEntries(rows.map((row) => [row.id, row]));
 
 test('CPM uses the fixed price and bidding uses the midpoint rounded to two decimals', () => {
@@ -123,7 +124,7 @@ test('deals run from the start of yesterday to the end of 2099 for every half ho
     });
 });
 
-test('lists only placements without any deal for the checked apps and prices them from SSP', async () => {
+test('lists every placement of the supply without any deal and prices it from SSP', async () => {
     const backend = createBackend();
     const result = await load(backend);
     assert.deepEqual(result.supply, { id: 's1', name: '测试用的媒体|sdk', publisherId: 'p1' });
@@ -136,13 +137,27 @@ test('lists only placements without any deal for the checked apps and prices the
     ]);
     assert.match(byId(result.rows).d4.reason, /0\.875/);
     assert.equal(byId(result.rows).d1.reason, '');
-    assert.deepEqual(backend.paths(core.PATHS.placements)[0].params, { supply_id: 's1', supply_app_id: 'a1,a2', keyword: '', page: 1, size: 100 });
+    assert.deepEqual(backend.paths(core.PATHS.placements)[0].params, { supply_id: 's1', supply_app_id: '', keyword: '', page: 1, size: 100 });
     assert.deepEqual(backend.paths(core.PATHS.sspPlacements)[0].params, { publisher_id: 'p1', keyword: '', page: 1, size: 100 });
     assert.equal(backend.paths(core.PATHS.addDeal).length, 0);
 
+    const blank = createBackend();
+    assert.deepEqual((await core.loadCandidates({ request: blank.request, supplyId: 's1' })).rows.map((row) => row.id), ['d1', 'd2', 'd4']);
+    assert.deepEqual((await load(blank, ['', ' ', null])).rows.map((row) => row.id), ['d1', 'd2', 'd4']);
+    assert.deepEqual(blank.paths(core.PATHS.placements).map((call) => call.params.supply_app_id), ['', '']);
+});
+
+test('an optional app filter narrows the read to the checked apps', async () => {
     const one = createBackend();
-    assert.deepEqual((await load(one, ['a2', 'a2'])).rows.map((row) => row.id), ['d4']);
+    const result = await load(one, ['a2', 'a2']);
+    assert.deepEqual(result.rows.map((row) => row.id), ['d4']);
+    assert.deepEqual([result.total, result.existing], [1, 0]);
     assert.equal(one.paths(core.PATHS.placements)[0].params.supply_app_id, 'a2');
+    assert.deepEqual(one.paths(core.PATHS.deals).map((call) => call.params.supply_placement_id), ['d4']);
+
+    const two = createBackend();
+    assert.deepEqual((await load(two, ['a1', 'a2'])).rows.map((row) => row.id), ['d1', 'd2', 'd4']);
+    assert.equal(two.paths(core.PATHS.placements)[0].params.supply_app_id, 'a1,a2');
 });
 
 test('SSP is not read when every placement already has a deal', async () => {
@@ -242,7 +257,13 @@ test('deal lookups never exceed four concurrent requests', async () => {
 
 test('records from another supply, app, publisher or placement stop the read instead of being used', async () => {
     const otherApp = createBackend(({ path, state, options, page }) => (path === core.PATHS.placements ? page(state.placements, options.params) : undefined));
-    await assert.rejects(load(otherApp, ['a1']), /未勾选应用或其他流量/);
+    await assert.rejects(load(otherApp, ['a1']), /筛选范围以外应用/);
+    assert.equal(otherApp.paths(core.PATHS.deals).length, 0);
+
+    const foreign = createBackend(({ path, state, options, page }) => (path === core.PATHS.placements
+        ? page(state.placements.concat({ id: 'x1', supply_id: 's9', supply_app_id: 'a9', name: 'Other', placement_id: '9001' }), options.params) : undefined));
+    await assert.rejects(load(foreign), /其他流量/);
+    assert.equal(foreign.paths(core.PATHS.deals).length, 0);
 
     const otherSupply = createBackend();
     otherSupply.state.placements[0] = { ...otherSupply.state.placements[0], supply_id: 's1' };
@@ -262,10 +283,9 @@ test('records from another supply, app, publisher or placement stop the read ins
     assert.equal(byId((await load(countOnly)).rows).d1.state, 'error');
 });
 
-test('missing page context, apps or publisher is reported before anything is listed', async () => {
+test('a missing page context or publisher is reported before anything is listed', async () => {
     const backend = createBackend();
     await assert.rejects(core.loadCandidates({ request: backend.request, supplyId: '', appIds: ['a1'] }), /缺少流量 ID/);
-    await assert.rejects(load(backend, []), /至少勾选一个应用/);
     assert.equal(backend.state.calls.length, 0);
     backend.state.supply = { id: 's1', name: 'x', publisher_id: '' };
     await assert.rejects(load(backend), /没有关联 SSP 媒体/);

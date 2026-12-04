@@ -440,3 +440,120 @@ test('requests carry the page version and cookies, and report rejected sessions 
     await assert.rejects(request('dsp', core.PATHS.supply), /未找到 CMS 版本/);
     assert.equal(sent.length, before);
 });
+
+test('a typed price must be a plain positive amount with at most two decimals', () => {
+    for (const [text, price] of [['4.5', 4.5], ['4.50', 4.5], ['4.', 4], ['.5', 0.5], [' 3 ', 3], ['４。５', 4.5], ['０．８８', 0.88],
+        ['0.01', 0.01], ['007', 7], ['999999.99', 999999.99], [7, 7]]) {
+        assert.deepEqual(core.parsePrice(text), { price }, String(text));
+    }
+    assert.match(core.parsePrice('').error, /请填写交易价格/);
+    assert.match(core.parsePrice(null).error, /请填写交易价格/);
+    for (const text of ['abc', '1e3', '-1', '+1', '1,000', '4..5', '.', '4 5', '$4', 'NaN', 'Infinity']) {
+        assert.match(core.parsePrice(text).error, /必须是大于 0 的数字/, text);
+    }
+    for (const text of ['4.567', '4.500', '.125']) assert.match(core.parsePrice(text).error, /最多保留两位小数/, text);
+    for (const text of ['0', '0.00', '.0']) assert.match(core.parsePrice(text).error, /必须大于 0/, text);
+    assert.match(core.parsePrice('1000000').error, /不能超过 999999\.99/);
+    assert.match(core.parsePrice('99999999999999999999999').error, /不能超过/);
+});
+
+test('listed placements carry the SSP price as an editable default', async () => {
+    const rows = byId((await load(createBackend())).rows);
+    assert.deepEqual([rows.d1.autoPrice, rows.d1.price, rows.d1.priceText, rows.d1.sspNote], [2.5, 2.5, '2.5', '']);
+    assert.deepEqual([rows.d4.autoPrice, rows.d4.priceText, rows.d4.sspNote], [0.88, '0.88', '中间值 0.875 按两位小数取整']);
+
+    const missing = createBackend();
+    missing.state.ssp = missing.state.ssp.filter((item) => item.placement_id !== '2001');
+    const blocked = byId((await load(missing)).rows).d4;
+    assert.deepEqual([blocked.state, blocked.autoPrice, blocked.price, blocked.priceText], ['blocked', undefined, undefined, '']);
+    assert.equal(blocked.sspNote, 'SSP 媒体下找不到相同标识的位置');
+    assert.equal(blocked.reason, 'SSP 媒体下找不到相同标识的位置');
+});
+
+test('editing a price replaces the SSP price and typing it back restores it', async () => {
+    const rows = byId((await load(createBackend())).rows);
+    const row = rows.d2;
+    row.checked = true;
+    assert.equal(core.editPrice(row, ' 5.25 '), row);
+    assert.deepEqual([row.state, row.price, row.manual, row.priceText, row.priceError, row.checked], ['ready', 5.25, true, '5.25', '', true]);
+    assert.equal(row.reason, '已手动修改，SSP 取价为 4.5');
+    assert.equal(row.autoPrice, 4.5);
+
+    core.editPrice(row, '5.2x');
+    assert.deepEqual([row.state, row.price, row.manual, row.priceText, row.checked], ['blocked', undefined, false, '5.2x', true]);
+    assert.equal(row.priceError, '交易价格必须是大于 0 的数字');
+    assert.equal(row.reason, row.priceError);
+
+    core.editPrice(row, '');
+    assert.deepEqual([row.state, row.price, row.priceError, row.reason], ['blocked', undefined, '', 'SSP 取价为 4.5']);
+
+    core.editPrice(row, '4.50');
+    assert.deepEqual([row.state, row.price, row.manual, row.reason, row.checked], ['ready', 4.5, false, '', true]);
+
+    core.editPrice(rows.d4, '1');
+    assert.equal(rows.d4.reason, '已手动修改，SSP 取价为 0.88');
+    core.editPrice(rows.d4, '0.88');
+    assert.deepEqual([rows.d4.manual, rows.d4.reason], [false, '中间值 0.875 按两位小数取整']);
+
+    // Unticking a row is a choice that survives a cleared and retyped price.
+    rows.d1.checked = false;
+    core.editPrice(rows.d1, '');
+    core.editPrice(rows.d1, '3');
+    assert.deepEqual([rows.d1.state, rows.d1.price, rows.d1.checked], ['ready', 3, false]);
+});
+
+test('a placement without an SSP price becomes settable once a price is typed', async () => {
+    const backend = createBackend();
+    backend.state.ssp = backend.state.ssp.filter((item) => item.placement_id !== '2001');
+    const row = byId((await load(backend)).rows).d4;
+    row.checked = false;
+    core.editPrice(row, '1.2');
+    assert.deepEqual([row.state, row.price, row.manual, row.checked], ['ready', 1.2, true, true]);
+    assert.equal(row.reason, '手动填写价格；SSP 媒体下找不到相同标识的位置');
+
+    row.checked = false;
+    core.editPrice(row, '1.25');
+    assert.deepEqual([row.price, row.checked], [1.25, false]);
+    core.editPrice(row, '0');
+    assert.deepEqual([row.state, row.price, row.reason, row.checked], ['blocked', undefined, '交易价格必须大于 0', false]);
+    core.editPrice(row, '');
+    assert.deepEqual([row.state, row.priceError, row.reason], ['blocked', '', 'SSP 媒体下找不到相同标识的位置']);
+    core.editPrice(row, '2');
+    assert.deepEqual([row.state, row.price, row.checked], ['ready', 2, true]);
+});
+
+test('rows that failed to load or were already submitted cannot be re-priced', () => {
+    for (const state of ['error', 'running', 'success', 'skipped', 'failed', 'partial', 'unrun', 'configured']) {
+        const row = { id: 'x', state, price: 2, priceText: '2', reason: 'kept', checked: false };
+        core.editPrice(row, '9');
+        assert.deepEqual(row, { id: 'x', state, price: 2, priceText: '2', reason: 'kept', checked: false }, state);
+    }
+    assert.equal(core.editPrice(null, '9'), null);
+});
+
+test('the edited price is submitted as the price, identifier and name of the deal', async () => {
+    const backend = createBackend();
+    backend.state.ssp = backend.state.ssp.filter((item) => item.placement_id !== '2001');
+    const result = await load(backend);
+    const rows = byId(result.rows);
+    result.rows.forEach((row) => { row.checked = row.state === 'ready'; });
+    core.editPrice(rows.d1, '3.10');
+    core.editPrice(rows.d4, '0.5');
+    const selected = result.rows.filter((row) => row.state === 'ready' && row.checked);
+    assert.deepEqual(selected.map((row) => row.id), ['d1', 'd2', 'd4']);
+    await core.applyDeals({ request: backend.request, rows: selected, now: NOW });
+    assert.deepEqual(selected.map((row) => [row.id, row.state, row.manual]), [['d1', 'success', true], ['d2', 'success', undefined], ['d4', 'success', true]]);
+    assert.deepEqual(backend.paths(core.PATHS.addDeal).map(({ data }) => [data.supply_placement_id, data.deal, data.name, data.price, data.currency]), [
+        ['d1', '3.1', '3.1', 3.1, 'USD'], ['d2', '4.5', '4.5', 4.5, 'USD'], ['d4', '0.5', '0.5', 0.5, 'USD']
+    ]);
+    assert.deepEqual(backend.paths(core.PATHS.addDeal)[0].data, core.buildDealPayload('d1', 3.1, NOW));
+    assert.equal(backend.state.deals.get('d1')[0].price, 3.1);
+});
+
+test('a row without a usable price is never submitted', async () => {
+    const backend = createBackend();
+    const rows = [undefined, 0, -1, NaN, Infinity, '4.5', 1000000].map((price, index) => ({ id: `bad${index}`, price, state: 'ready' }));
+    await core.applyDeals({ request: backend.request, rows, now: NOW });
+    assert.ok(rows.every((row) => row.state === 'failed' && /写入前复查失败：交易价格无效/.test(row.reason)));
+    assert.equal(backend.state.calls.length, 0);
+});

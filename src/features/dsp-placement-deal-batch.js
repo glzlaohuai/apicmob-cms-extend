@@ -17,6 +17,7 @@
     const PAGE_SIZE = 100;
     const MAX_PAGES = 100;
     const CONCURRENCY = 4;
+    const MAX_PRICE = 999999.99;
     const PATHS = Object.freeze({
         supply: '/cms2/dsp/supply/detail',
         apps: '/cms2/dsp/supply/app/all',
@@ -27,7 +28,7 @@
     });
     const STATE_LABELS = Object.freeze({
         ready: '可设置',
-        blocked: '无法设置',
+        blocked: '需填写价格',
         error: '读取失败',
         running: '设置中',
         success: '已设置',
@@ -58,6 +59,48 @@
     // toPrecision removes binary noise first, so 2.675 rounds to 2.68 instead of 2.67.
     function roundPrice(value) {
         return Math.round(Number((value * 100).toPrecision(12))) / 100;
+    }
+
+    // A typed price is taken literally: more than two decimals is rejected instead of rounded.
+    function parsePrice(value) {
+        const text = cleanText(value)
+            .replace(/[０-９]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+            .replace(/[．。]/g, '.');
+        if (text === '') return { error: '请填写交易价格' };
+        if (!/^(\d+\.?\d*|\.\d+)$/.test(text)) return { error: '交易价格必须是大于 0 的数字' };
+        if ((text.split('.')[1] || '').length > 2) return { error: '交易价格最多保留两位小数' };
+        const price = roundPrice(Number(text));
+        if (!(price > 0)) return { error: '交易价格必须大于 0' };
+        if (price > MAX_PRICE) return { error: `交易价格不能超过 ${MAX_PRICE}` };
+        return { price };
+    }
+
+    // Applies what the user typed to a row that has not been submitted yet.
+    function editPrice(row, value) {
+        if (!row || (row.state !== 'ready' && row.state !== 'blocked')) return row;
+        const hadPrice = row.state === 'ready';
+        const hasAuto = row.autoPrice !== undefined;
+        const text = cleanText(value);
+        const parsed = parsePrice(text);
+        row.priceText = text;
+        if (parsed.error) {
+            row.state = 'blocked';
+            row.price = undefined;
+            row.manual = false;
+            row.priceError = text === '' ? '' : parsed.error;
+            row.reason = row.priceError || (hasAuto ? `SSP 取价为 ${formatPrice(row.autoPrice)}` : row.sspNote || '');
+            return row;
+        }
+        row.state = 'ready';
+        row.price = parsed.price;
+        row.priceError = '';
+        row.manual = parsed.price !== row.autoPrice;
+        row.reason = !row.manual ? row.sspNote || ''
+            : hasAuto ? `已手动修改，SSP 取价为 ${formatPrice(row.autoPrice)}`
+                : `手动填写价格${row.sspNote ? `；${row.sspNote}` : ''}`;
+        // A price typed into a row that had none is a decision to include that row.
+        if (!hadPrice && !hasAuto) row.checked = true;
+        return row;
     }
 
     function isBaseSettlement(rule) {
@@ -227,7 +270,8 @@
             bundleId: cleanText(item.supply_app_bundle_id),
             type: cleanText(item.type),
             state: '',
-            reason: ''
+            reason: '',
+            priceText: ''
         }));
         let existing = 0;
         await mapLimit(rows, CONCURRENCY, async (row) => {
@@ -264,15 +308,20 @@
                         : matches.length ? `SSP 媒体下有 ${matches.length} 个相同标识的位置` : 'SSP 媒体下找不到相同标识的位置'
                 };
                 if (priced.error) {
+                    // Still listed: the user may type a price for it.
                     row.state = 'blocked';
+                    row.sspNote = priced.error;
                     row.reason = priced.error;
                     return;
                 }
                 row.state = 'ready';
                 row.mode = priced.mode;
                 row.price = priced.price;
+                row.autoPrice = priced.price;
+                row.priceText = formatPrice(priced.price);
                 row.sspDetail = priced.detail;
-                if (priced.raw !== priced.price) row.reason = `中间值 ${formatPrice(priced.raw)} 按两位小数取整`;
+                row.sspNote = priced.raw !== priced.price ? `中间值 ${formatPrice(priced.raw)} 按两位小数取整` : '';
+                row.reason = row.sspNote;
             });
         }
         guard();
@@ -303,6 +352,7 @@
             onUpdate(row);
             let stage = 'check';
             try {
+                if (!(Number.isFinite(row.price) && row.price > 0 && row.price <= MAX_PRICE)) throw new Error('交易价格无效');
                 if ((await readDeals(request, row.id)).length) {
                     row.state = 'skipped';
                     row.reason = '该广告位已有优选交易，未重复创建';
@@ -461,7 +511,11 @@
                 .adb-col-check { width: 44px; }
                 .adb-col-type { width: 110px; }
                 .adb-col-ssp { width: 150px; }
-                .adb-col-price { width: 100px; }
+                .adb-col-price { width: 120px; }
+                .adb-price { width: 100%; height: 28px; padding: 0 8px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #303133; font: inherit; }
+                .adb-price:focus { outline: 0; border-color: #1677ff; box-shadow: 0 0 0 2px rgba(22, 119, 255, .2); }
+                .adb-price:disabled { background: #f5f7fa; color: #909399; cursor: not-allowed; }
+                .adb-price[aria-invalid="true"] { border-color: #f56c6c; }
                 .adb-col-state { width: 250px; }
                 .adb-state { font-weight: 600; }
                 .adb-state-ready, .adb-state-running { color: #409eff; }
@@ -546,6 +600,16 @@
                     : `<span class="adb-sub">${state.appsError ? `应用列表读取失败：${esc(state.appsError)}，仍按全部应用读取。` : '暂无应用'}</span>`;
             }
 
+            const checkCell = (row) => (row.state === 'ready'
+                ? `<input type="checkbox" data-row="${esc(row.id)}" aria-label="选择 ${esc(row.name)}"${row.checked ? ' checked' : ''}>` : '');
+            const stateCell = (row) => `<span class="adb-state adb-state-${row.state}">${STATE_LABELS[row.state] || ''}</span>`
+                + (row.reason ? `<div class="adb-sub">${esc(row.reason)}</div>` : '');
+            // Only rows that have not been submitted keep an input; afterwards the price is a record.
+            const priceCell = (row) => (row.state === 'ready' || row.state === 'blocked'
+                ? `<input type="text" inputmode="decimal" autocomplete="off" class="adb-price" data-price="${esc(row.id)}" value="${esc(row.priceText)}"`
+                    + ` placeholder="填写价格" aria-label="${esc(row.name)} 的交易价格"${row.priceError ? ' aria-invalid="true"' : ''}>`
+                : `${row.price == null ? '-' : esc(formatPrice(row.price))}${row.manual ? '<div class="adb-sub">手动价格</div>' : ''}`);
+
             function renderTable() {
                 const result = state.result;
                 if (!result) {
@@ -555,14 +619,14 @@
                 const selectable = readyRows();
                 const body = result.rows.map((row) => `
                     <tr>
-                        <td>${row.state === 'ready' ? `<input type="checkbox" data-row="${esc(row.id)}" aria-label="选择 ${esc(row.name)}"${row.checked ? ' checked' : ''}>` : ''}</td>
+                        <td data-cell="check">${checkCell(row)}</td>
                         <td>${esc(row.appName)}${row.bundleId ? `<div class="adb-sub">${esc(row.bundleId)}</div>` : ''}</td>
                         <td>${esc(row.name)}</td>
                         <td>${esc(row.placementId)}</td>
                         <td>${esc(row.type)}</td>
                         <td>${row.sspDetail ? esc(row.sspDetail) : '-'}</td>
-                        <td>${row.price == null ? '-' : esc(formatPrice(row.price))}</td>
-                        <td><span class="adb-state adb-state-${row.state}">${STATE_LABELS[row.state] || ''}</span>${row.reason ? `<div class="adb-sub">${esc(row.reason)}</div>` : ''}</td>
+                        <td>${priceCell(row)}</td>
+                        <td data-cell="state">${stateCell(row)}</td>
                     </tr>`).join('');
                 find('table').innerHTML = result.rows.length ? `
                     <div class="adb-table-wrap"><table class="adb-table">
@@ -573,13 +637,19 @@
                         </tr></thead><tbody>${body}</tbody></table></div>` : '';
             }
 
+            function syncCheckAll() {
+                const all = find('check-all');
+                const selectable = readyRows();
+                if (all) all.checked = selectable.length > 0 && selectable.every((row) => row.checked);
+            }
+
             function sync() {
                 const locked = state.running || state.loading;
                 find('app-count').textContent = state.selected.size ? `已选 ${state.selected.size} / ${state.apps.length} 个应用` : '全部应用';
                 // The filter stays editable during a read, so a long read of every app can be narrowed.
                 mask.querySelectorAll('[data-app]').forEach((node) => { node.disabled = state.running; });
                 find('clear').disabled = state.running || !state.selected.size;
-                mask.querySelectorAll('[data-row], [data-role="check-all"]').forEach((node) => {
+                mask.querySelectorAll('[data-row], [data-price], [data-role="check-all"]').forEach((node) => {
                     node.disabled = locked || state.finished || (node.dataset.role === 'check-all' && !readyRows().length);
                 });
                 loadButton.disabled = locked;
@@ -627,8 +697,8 @@
                     result.rows.forEach((row) => { row.checked = row.state === 'ready'; });
                     state.result = result;
                     const count = (name) => result.rows.filter((row) => row.state === name).length;
-                    setMessage(`${scopeText(appIds.length)}共 ${result.total} 个广告位：已有优选交易 ${result.existing} 个（已排除），可设置 ${count('ready')} 个，`
-                        + `无法设置 ${count('blocked')} 个，读取失败 ${count('error')} 个。`, false);
+                    setMessage(`${scopeText(appIds.length)}共 ${result.total} 个广告位：已有优选交易 ${result.existing} 个（已排除），按 SSP 取价 ${count('ready')} 个，`
+                        + `无 SSP 价格 ${count('blocked')} 个（可手动填写），读取失败 ${count('error')} 个。交易价格可直接修改，标识和名称随价格变化。`, false);
                 } catch (error) {
                     if (current()) setMessage(error.message, true);
                 } finally {
@@ -644,7 +714,12 @@
                 const rows = checkedRows();
                 if (state.running || state.loading || state.finished || !rows.length) return;
                 const now = Date.now();
-                if (!win.confirm(`将为 ${rows.length} 个广告位创建优选交易（币种 ${CURRENCY}，期限 ${periodText(now)}），是否继续？`)) return;
+                const prices = rows.map((row) => row.price);
+                const manual = rows.filter((row) => row.manual).length;
+                // The price range makes a slipped decimal point visible before anything is written.
+                if (!win.confirm(`将为 ${rows.length} 个广告位创建优选交易（币种 ${CURRENCY}，期限 ${periodText(now)}），`
+                    + `价格 ${formatPrice(Math.min(...prices))} ~ ${formatPrice(Math.max(...prices))}`
+                    + `${manual ? `，其中 ${manual} 个为手动价格` : ''}，是否继续？`)) return;
                 state.running = true;
                 setMessage(`正在设置 0 / ${rows.length}…`, false);
                 sync();
@@ -679,13 +754,35 @@
                 } else if (target.dataset.row !== undefined) {
                     const row = readyRows().find((item) => String(item.id) === target.dataset.row);
                     if (row) row.checked = target.checked;
-                    renderTable();
+                    syncCheckAll();
                     sync();
                 } else if (target.dataset.role === 'check-all') {
                     readyRows().forEach((row) => { row.checked = target.checked; });
-                    renderTable();
+                    mask.querySelectorAll('[data-row]').forEach((node) => { node.checked = target.checked; });
                     sync();
+                } else if (target.dataset.price !== undefined) {
+                    // Leaving the field shows the price exactly as it will be submitted.
+                    const row = readyRows().find((item) => String(item.id) === target.dataset.price);
+                    if (row) {
+                        row.priceText = formatPrice(row.price);
+                        target.value = row.priceText;
+                    }
                 }
+            });
+            // Typing updates the row in place; re-rendering the table would drop the focus.
+            mask.addEventListener('input', (event) => {
+                const target = event.target;
+                if (target.dataset.price === undefined || state.running || state.loading || state.finished || !state.result) return;
+                const row = state.result.rows.find((item) => String(item.id) === target.dataset.price);
+                const cells = target.closest('tr');
+                if (!row || !cells) return;
+                editPrice(row, target.value);
+                cells.querySelector('[data-cell="check"]').innerHTML = checkCell(row);
+                cells.querySelector('[data-cell="state"]').innerHTML = stateCell(row);
+                if (row.priceError) target.setAttribute('aria-invalid', 'true');
+                else target.removeAttribute('aria-invalid');
+                syncCheckAll();
+                sync();
             });
             find('clear').addEventListener('click', () => {
                 state.selected = new Set();
@@ -763,8 +860,11 @@
         CURRENCY,
         ALL_HOURS,
         PATHS,
+        MAX_PRICE,
         formatPrice,
         roundPrice,
+        parsePrice,
+        editPrice,
         sspPrice,
         dealPeriod,
         buildDealPayload,

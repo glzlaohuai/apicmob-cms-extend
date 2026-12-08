@@ -6,7 +6,7 @@ const tools = require('./src/features/sdk-group-tools');
 
 const {
     STORAGE_KEY, PAGES, MENU_MARK, createRequest, readAll, mapLimit, buildFieldTree, uiValueOf, defaultUiValue,
-    serializeValue, displayValue, applyFieldChanges, toSaveShape, fillPresets, emptyMandatory,
+    serializeValue, displayValue, applyFieldChanges, toSaveShape, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,
     normalizeGroup, loadGroups, saveGroups, summarizeGroup,
     normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable, findSdkMenu, ensureMenu,
     removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute, boot
@@ -211,6 +211,23 @@ test('the saved field list has the shape the module edit page submits', () => {
     assert.deepEqual(saved[1].children_object_array.map((row) => row.map((node) => node.field_value)), [['10'], ['20']]);
     assert.deepEqual(saved[2].children_object_array, []);
     assert.equal(saved[0].children[1].optional_value, 1, 'untouched values are sent unchanged');
+});
+
+test('leaf values are saved byte for byte, as the server returned them', () => {
+    const saved = toSaveShape([
+        { type: 'string_array', field_value: 'vivo_store,oppo' },
+        { type: 'select', field_value: 'video_ad,v2_banner' },
+        { type: 'number', field_value: '1.50' },
+        { type: 'range', field_value: '5,10' },
+        { type: 'object_array', template_object_array: [], children: [],
+            children_object_array: [[{ type: 'string', field_value: 'v1_keep' }]] }
+    ]);
+    assert.equal(saved[0].field_value, 'vivo_store,oppo');
+    assert.equal(saved[1].field_value, 'video_ad,v2_banner');
+    assert.equal(saved[2].field_value, '1.50');
+    assert.equal(saved[3].field_value, '5,10');
+    assert.equal(saved[4].children_object_array[0][0].field_value, 'v1_keep');
+    assert.equal('template_object_array' in saved[4], false);
 });
 
 test('saved 功能组 survive a reload and corrupted entries are dropped', () => {
@@ -437,6 +454,116 @@ test('executeModule rebuild: deletes old, creates new, migrates values, saves', 
     // The saved module keeps the migrated value and has the group values applied.
     assert.equal(stored[0].children[0].field_value, '1');
     assert.equal(stored[0].children[1].field_value, '5000');
+    // The unbound module can no longer be read, so its values are kept for download.
+    const backup = result.details[0].backup;
+    assert.equal(backup.moduleId, '55');
+    assert.equal(backup.configId, '10');
+    assert.deepEqual(backup.field_list, moduleTree());
+});
+
+test('a rebuild that fails after unbinding reports the state and keeps the old module for download', async () => {
+    let currentModuleId = '55';
+    const { ctx } = makeCtx({
+        '/system/module_config/detail': ({ params }) => ({ code: 200, result: {
+            name: '模组', module_config_template_id: params.id === '55' ? 8 : 7, field_list: moduleTree()
+        } }),
+        '/sdk/config/detail': () => ({ code: 200, result: { id: '10', module_config_id: currentModuleId } }),
+        '/sdk/config/module_config/delete': () => { currentModuleId = ''; return { code: 200 }; },
+        '/sdk/config/module_config/add': () => { currentModuleId = '99'; return { code: 200 }; },
+        '/system/module_config/update': () => { throw new Error('参数错误！（/system/module_config/update）'); }
+    });
+    ctx.migrateValues = () => ({ migrated: [], removed: [], added: [], typeChanged: [] });
+    ctx.readConfigDetail = (configId) => ctx.request('sdk', '/sdk/config/detail', { params: { id: configId } });
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const result = await executeConfig(ctx, group, config, [{ kind: 'module', label: '模组字段', status: 'change', needsRebuild: true }]);
+    const detail = result.details[0];
+    assert.equal(detail.status, 'failed');
+    assert.equal(detail.written, true);
+    assert.match(detail.message, /旧模组已解绑，新模组已创建/);
+    assert.match(detail.message, /下载备份/);
+    assert.deepEqual(detail.backup.field_list, moduleTree());
+});
+
+test('a rebuild that would leave a mandatory field empty is refused before the old module is unbound', async () => {
+    const writes = [];
+    const { ctx } = makeCtx({
+        '/system/module_config/detail': () => ({ code: 200, result: { name: '模组', module_config_template_id: 8, field_list: moduleTree() } }),
+        '/sdk/config/detail': () => ({ code: 200, result: { id: '10', module_config_id: '55' } }),
+        '/sdk/config/module_config/delete': () => { writes.push('delete'); return { code: 200 }; }
+    });
+    ctx.readConfigDetail = (configId) => ctx.request('sdk', '/sdk/config/detail', { params: { id: configId } });
+    ctx.loadTemplateFields = async () => [
+        { name: '广告', export: 'ad', type: 'object', children: [
+            { name: '开关', export: 'enable', type: 'switch', mandatory: 1, preset: '0' },
+            { name: '超时', export: 'timeout', type: 'number', optional: 1 }
+        ] },
+        { name: '渠道', export: 'channels', type: 'object_array', children: [{ name: '权重', export: 'weight', type: 'number' }] },
+        { name: '密钥', export: 'secret', type: 'string', mandatory: 1, preset: '' }
+    ];
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const planned = await planConfig(ctx, group, config);
+    assert.equal(planned[0].status, 'error');
+    assert.match(planned[0].message, /无法重建模组：必填字段「密钥」没有原值、功能组值或预设值/);
+
+    const result = await executeConfig(ctx, group, config, [{ kind: 'module', label: '模组字段', status: 'change', needsRebuild: true }]);
+    assert.equal(result.details[0].status, 'failed');
+    assert.match(result.details[0].message, /未解绑旧模组/);
+    assert.match(result.details[0].message, /模组未改动/);
+    assert.equal(result.details[0].written, false);
+    assert.equal(result.details[0].backup, undefined);
+    assert.deepEqual(writes, []);
+});
+
+test('rebuild gaps name mandatory fields that get no 功能组 value, migrated value or preset', () => {
+    const template = buildFieldTree([
+        { name: 'A', export: 'a', type: 'string', mandatory: 1 },
+        { name: 'B', export: 'b', type: 'string', mandatory: 1 },
+        { name: 'C', export: 'c', type: 'number', mandatory: 1, preset: '3' },
+        { name: 'D', export: 'd', type: 'string', mandatory: 1 },
+        { name: 'E', export: 'e', type: 'string', mandatory: 1, optional: 1 },
+        { name: 'F', export: 'f', type: 'object', optional: 1, children: [{ name: 'G', export: 'g', type: 'string', mandatory: 1 }] },
+        { name: 'H', export: 'h', type: 'object_array', children: [{ name: 'I', export: 'i', type: 'string', mandatory: 1 }] },
+        { name: 'J', export: 'new_j', type: 'string', mandatory: 1 }
+    ]).fields;
+    const old = [
+        { name: 'A', export: 'a', type: 'string', field_value: 'x' },
+        { name: 'D', export: 'd', type: 'number', field_value: '1' },
+        { name: 'J', export: 'old_j', type: 'string', field_value: 'v' }
+    ];
+    // B is set by the 功能组, C has a preset, J migrates by name; D has a value of another type.
+    assert.deepEqual(rebuildGaps(old, template, { fields: [{ path: ['b'] }] }), ['D']);
+});
+
+test('a never-saved template module gets the page presets, while the 功能组 values win', async () => {
+    let stored = [
+        { id: 1, name: '广告', export: 'ad', type: 'object', children: [
+            { id: 2, name: '开关', export: 'enable', type: 'switch', field_value: '', preset: '0', mandatory: 1 },
+            { id: 3, name: '超时', export: 'timeout', type: 'number', field_value: '', preset: '3000', optional: 1, optional_value: 1 },
+            { id: 8, name: '名称', export: 'title', type: 'string', field_value: '', preset: 'demo', mandatory: 1 }
+        ] },
+        { id: 4, name: '渠道', export: 'channels', type: 'object_array',
+            template_object_array: [{ name: '权重', export: 'weight', type: 'number', field_value: '' }], children_object_array: [] }
+    ];
+    const updates = [];
+    const { ctx } = makeCtx({
+        '/system/module_config/detail': () => ({ code: 200, result: {
+            name: '模组', module_config_template_id: 7, field_list: JSON.parse(JSON.stringify(stored)) } }),
+        '/system/module_config/update': ({ data }) => { updates.push(data); stored = data.field_list; return { code: 200 }; }
+    });
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const planned = await planConfig(ctx, group, config);
+    assert.equal(planned[0].status, 'change');
+    assert.equal(planned[0].needsRebuild, false);
+    assert.equal(planned[0].message, '2 处将修改，空字段按模板预设值填写 1 个');
+
+    const result = await executeConfig(ctx, group, config, planned);
+    assert.equal(result.status, 'success');
+    assert.equal(result.details[0].message, '已修改 2 处，空字段按模板预设值填写 1 个');
+    const ad = updates[0].field_list[0].children;
+    assert.equal(ad[0].field_value, '1');
+    assert.equal(ad[1].field_value, '5000');
+    assert.equal(ad[1].optional_value, 0);
+    assert.equal(ad[2].field_value, 'demo');
 });
 
 test('集成位置 pre-check skips apps without a system or bundle id', async () => {
@@ -476,6 +603,8 @@ test('集成位置 creates an internal private placement and integration, activa
         '/ssp/publisher/placement/add': ({ data }) => {
             writes.push(['ssp/add', data]);
             sspPlacements = [{ id: 'sp1', placement_id: data.placement_id, publisher_app_id: '3' }];
+            // CMS derives the SDK supply placement and its integration together with the SSP placement.
+            integrations = [{ id: 'i1', supply_placement_id: 'sp1' }];
             return { code: 200 };
         },
         '/ssp/publisher/placement/setSettlementMode': ({ data }) => { writes.push(['ssp/mode', data]); return { code: 200 }; },
@@ -502,8 +631,7 @@ test('集成位置 creates an internal private placement and integration, activa
         '/sdk/integration/index': () => page(integrations),
         '/sdk/integration/add': ({ data }) => {
             writes.push(['integration/add', data]);
-            integrations = [{ id: 'i1', supply_placement_id: 'sp1' }];
-            return { code: 200 };
+            throw new Error('重复添加！（/sdk/integration/add）');
         },
         '/sdk/integration/detail/list': () => ({ code: 200, result: [channel] }),
         '/sdk/integration/placement/add/index': () => page([{ id: 'p1', integration: ['c2s'] }]),
@@ -532,8 +660,10 @@ test('集成位置 creates an internal private placement and integration, activa
     assert.equal(settlement.settle, 0);
     assert.equal(settlement.unit, 2);
 
-    const integrationAdd = writes.find(([kind]) => kind === 'integration/add')[1];
-    assert.deepEqual(integrationAdd.supply_placement_id, ['sp1']);
+    // The derived integration is used; nothing is added twice and nothing is synced.
+    assert.equal(writes.some(([kind]) => kind === 'integration/add'), false);
+    assert.equal(writes.some(([kind]) => kind === 'ssp/sync'), false);
+    assert.match(result.message, /已创建内部私有广告位（价格 0）并启用/);
 
     const placementAdd = writes.find(([kind]) => kind === 'placement/add')[1];
     assert.equal(placementAdd.placement_id, 'App-home-id');
@@ -550,6 +680,48 @@ test('集成位置 creates an internal private placement and integration, activa
     assert.deepEqual(bind.network_placement_list, [{ network_placement_id: 'p1', integration: 'c2s' }]);
 });
 
+test('集成位置 adds an integration only for an existing placement without one, and reads it again after 重复添加', async () => {
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
+        { key: 't1', nameTemplate: 'home', namePrefix: false, placementIdTemplate: 'home-id', placementIdPrefix: false,
+            separator: '-', typeId: 'ty', typeName: 'Native', typeCode: 'native', width: 320, height: 50 }
+    ] };
+    const group = { module: null, resources: [], interfaces: [], networkConfig };
+    const sspPlacements = [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
+    let added = false;
+    let channel = { id: 'c1', cohort_id: '', cohort_placement_list: [] };
+    const writes = [];
+    const { ctx } = makeCtx({
+        '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
+        '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: 'com.a' }]),
+        '/sdk/network/app/all': () => page([{ id: 'na1', supply_app_id: 3, network_id: 'nw' }]),
+        '/sdk/network/placement/index': () => page([{ id: 'p1', placement_id: 'home-id', network_app_id: 'na1', status: 'active' }]),
+        '/sdk/integration/index': () => page(added ? [{ id: 'i1', supply_placement_id: 'sp1' }] : []),
+        '/sdk/integration/add': ({ data }) => {
+            writes.push(['integration/add', data]);
+            added = true;
+            throw new Error('重复添加！（/sdk/integration/add）');
+        },
+        '/sdk/integration/detail/list': () => ({ code: 200, result: [channel] }),
+        '/sdk/integration/placement/add/index': () => page([{ id: 'p1', integration: ['c2s', 'c2c'] }]),
+        '/sdk/integration/placement/add': ({ data }) => {
+            writes.push(['bind', data]);
+            channel = { ...channel, cohort_placement_list: [{ network_placement_id: 'p1' }] };
+            return { code: 200 };
+        }
+    });
+    ctx.supplyId = 's1';
+    ctx.wait = async () => {};
+    ctx.loadSspPlacements = async () => sspPlacements;
+    ctx.loadIntegrations = async () => [];
+
+    const result = await executeConfig(ctx, group, config, [{ kind: 'network', label: '集成位置', status: 'change' }]);
+    assert.equal(result.status, 'success');
+    assert.deepEqual(writes.map(([kind]) => kind), ['integration/add', 'bind']);
+    assert.deepEqual(writes[0][1].supply_placement_id, ['sp1']);
+    assert.equal(writes[1][1].integration_id, 'i1');
+    assert.doesNotMatch(result.message, /补建集成/);
+});
+
 test('template presets fill only empty values like the module edit page', () => {
     const nodes = [
         { type: 'object', children: [
@@ -562,14 +734,20 @@ test('template presets fill only empty values like the module edit page', () => 
         ] },
         { type: 'object_array', children_object_array: [[{ type: 'number_array', field_value: '', preset: '1,2' }]] }
     ];
-    assert.equal(fillPresets(nodes), 5);
+    assert.equal(fillPresets(nodes), 6);
     assert.equal(nodes[0].children[0].field_value, 'a');
     assert.equal(nodes[0].children[1].field_value, '3');
     assert.equal(nodes[0].children[2].field_value, '5,10');
     assert.equal(nodes[0].children[3].field_value, '1');
     assert.equal(nodes[0].children[4].field_value, 'keep');
-    assert.equal(nodes[0].children[5].field_value, '');
+    // The page fills a switched-off optional field too.
+    assert.equal(nodes[0].children[5].field_value, 'y');
     assert.equal(nodes[1].children_object_array[0][0].field_value, '1,2');
+
+    // A field the 功能组 sets keeps the 功能组 value, even an empty one.
+    const kept = [{ type: 'string', export: 'title', field_value: '', preset: 'p' }, { type: 'string', export: 'other', field_value: '', preset: 'q' }];
+    assert.equal(fillPresets(kept, new Set(['title'])), 1);
+    assert.deepEqual(kept.map((node) => node.field_value), ['', 'q']);
 });
 
 test('a rebuild names mandatory template fields that would be saved empty', () => {

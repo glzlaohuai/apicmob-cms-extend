@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.5.0
+// @version      1.5.1
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置），提供独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions() {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.5.0';
+    const VERSION = '1.5.1';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -6634,7 +6634,7 @@ function createSdkGroupTools() {
     // config_template/module/index: an object_array keeps its row template in `children`.
     function buildFieldTree(nodes) {
         const fields = new Map();
-        function walk(list, path, names, inArray) {
+        function walk(list, path, names, inArray, underOptional) {
             return (Array.isArray(list) ? list : []).filter((node) => node && node.type).map((node) => {
                 const type = String(node.type);
                 const nextPath = [...path, segmentOf(node)];
@@ -6646,11 +6646,12 @@ function createSdkGroupTools() {
                 };
                 if (CONTAINER_TYPES.includes(type)) {
                     const nested = inArray || type === 'object_array';
-                    return { ...item, container: true, children: walk(node.children, nextPath, nextNames, nested) };
+                    return { ...item, container: true,
+                        children: walk(node.children, nextPath, nextNames, nested, underOptional || Boolean(node.optional)) };
                 }
                 if (!fields.has(key)) {
                     fields.set(key, {
-                        key, path: nextPath, names: nextNames, type, inArray,
+                        key, path: nextPath, names: nextNames, type, inArray, underOptional,
                         optional: Boolean(node.optional), mandatory: Number(node.mandatory) === 1,
                         preset: node.preset == null ? '' : String(node.preset), options: presetOptions(node),
                         min: fieldLimit(node.min), max: fieldLimit(node.max), description: text(node.description)
@@ -6659,7 +6660,7 @@ function createSdkGroupTools() {
                 return item;
             });
         }
-        return { tree: walk(nodes, [], [], false), fields };
+        return { tree: walk(nodes, [], [], false, false), fields };
     }
 
     function numberOrUndefined(value) {
@@ -6843,23 +6844,23 @@ function createSdkGroupTools() {
         }
     }
 
-    // Fills only empty values; switched-off optional fields and inactive fields are left alone, like the page.
-    function fillPresets(nodes, blocked = false) {
+    // Fills every empty leaf, as the page does when it loads a module (switched-off optional fields included).
+    // Fields the 功能组 sets (`skip`, keyed by export path) keep the 功能组 value even when it is empty.
+    function fillPresets(nodes, skip = new Set(), path = []) {
         let filled = 0;
         (Array.isArray(nodes) ? nodes : []).forEach((node) => {
             if (!node || !node.type) return;
-            const disabled = blocked || (typeof node.status === 'string' && node.status !== '' && node.status !== 'active')
-                || Number(node.optional_value) === 1;
+            const nextPath = [...path, segmentOf(node)];
             if (node.type === 'object') {
-                filled += fillPresets(node.children, disabled);
+                filled += fillPresets(node.children, skip, nextPath);
                 return;
             }
             if (node.type === 'object_array') {
                 (Array.isArray(node.children_object_array) ? node.children_object_array : [])
-                    .forEach((row) => { filled += fillPresets(row, disabled); });
+                    .forEach((row) => { filled += fillPresets(row, skip, nextPath); });
                 return;
             }
-            if (disabled) return;
+            if (skip.has(nextPath.join('/'))) return;
             if (node.field_value != null && String(node.field_value) !== '') return;
             const value = presetValue(node);
             if (value === '') return;
@@ -6868,6 +6869,9 @@ function createSdkGroupTools() {
         });
         return filled;
     }
+
+    const groupFieldKeys = (module) => new Set((module && Array.isArray(module.fields) ? module.fields : [])
+        .map((field) => field.path.join('/')));
 
     const emptyMandatory = (nodes, blocked = false, out = []) => {
         (Array.isArray(nodes) ? nodes : []).forEach((node) => {
@@ -6886,8 +6890,81 @@ function createSdkGroupTools() {
         return out;
     };
 
+    // Values migrated from the old template must still satisfy the new template's options and limits; checking this
+    // before the old module is unbound keeps an incompatible rebuild from destroying the working module.
+    function migrationProblems(oldList, templateFields, group, blocked = false, path = [], out = []) {
+        (Array.isArray(oldList) ? oldList : []).forEach((node) => {
+            if (!node || !node.type) return;
+            const nextPath = [...path, segmentOf(node)];
+            const disabled = blocked || (typeof node.status === 'string' && node.status !== '' && node.status !== 'active')
+                || Number(node.optional_value) === 1;
+            if (node.type === 'object') { migrationProblems(node.children, templateFields, group, disabled, nextPath, out); return; }
+            if (node.type === 'object_array') {
+                (Array.isArray(node.children_object_array) ? node.children_object_array : [])
+                    .forEach((row) => migrationProblems(row, templateFields, group, disabled, nextPath, out));
+                return;
+            }
+            if (disabled) return;
+            const key = nextPath.join('/');
+            const meta = templateFields.get(key);
+            if (!meta || meta.type !== node.type) return;
+            if ((group.fields || []).some((field) => field.path.join('/') === key)) return;
+            const value = node.field_value == null ? '' : String(node.field_value);
+            if (value === '') return;
+            const name = text(node.name) || text(node.export) || key;
+            const options = meta.preset ? String(meta.preset).split(',') : [];
+            if ((node.type === 'select' || node.type === 'single_select') && options.length) {
+                const bad = value.split(',').filter((item) => item !== '' && !options.includes(item));
+                if (bad.length) out.push(`${name} 的「${bad.join('、')}」不在新模板选项中`);
+                return;
+            }
+            if (['number', 'switch', 'number_array', 'range'].includes(node.type)) {
+                if (node.type === 'switch' && !['0', '1'].includes(value)) { out.push(`${name} 不是有效的开关值`); return; }
+                const parts = (node.type === 'range' || node.type === 'number_array') ? value.split(',') : [value];
+                if (parts.some((part) => part !== '' && !Number.isFinite(Number(part)))) { out.push(`${name} 不是有效数字`); return; }
+                if (meta.min !== undefined && parts.some((part) => part !== '' && Number(part) < meta.min)) {
+                    out.push(`${name} 小于新模板下限 ${meta.min}`);
+                }
+                if (meta.max !== undefined && parts.some((part) => part !== '' && Number(part) > meta.max)) {
+                    out.push(`${name} 大于新模板上限 ${meta.max}`);
+                }
+            }
+        });
+        return out;
+    }
+
+    // A rebuilt module starts empty. A mandatory field that gets no 功能组 value, no migrated value and no preset
+    // would be saved empty and rejected — after the old module is already gone — so it is caught before unbinding.
+    // Values migrate by export path or, failing that, by name path, as migrateValues matches them.
+    function rebuildGaps(oldList, templateFields, group) {
+        const byExport = new Map();
+        const byName = new Map();
+        (function walk(nodes, exportPath, namePath) {
+            (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+                if (!node || !node.type) return;
+                const nextExport = [...exportPath, segmentOf(node)];
+                const nextName = [...namePath, text(node.name)];
+                if (node.type === 'object') { walk(node.children, nextExport, nextName); return; }
+                if (node.type === 'object_array') return;
+                if (node.field_value == null || String(node.field_value) === '') return;
+                byExport.set(nextExport.join('/'), String(node.type));
+                byName.set(nextName.join('/'), String(node.type));
+            });
+        })(oldList, [], []);
+        const groupKeys = groupFieldKeys(group);
+        const gaps = [];
+        templateFields.forEach((meta, key) => {
+            if (!meta.mandatory || meta.optional || meta.underOptional || meta.inArray || groupKeys.has(key)) return;
+            if (byExport.get(key) === meta.type || byName.get(meta.names.join('/')) === meta.type) return;
+            if (presetValue(meta) !== '') return;
+            gaps.push(meta.names.join(' / '));
+        });
+        return gaps;
+    }
+
     // The same shape the module edit page sends to module_config/update: objects keep `children`,
-    // object_arrays keep only their rows, and neither keeps its row template.
+    // object_arrays keep only their rows, and neither keeps its row template. Leaf values are raw server strings,
+    // which already use the editor's wire representation, so they are sent byte for byte.
     function toSaveShape(nodes) {
         return (Array.isArray(nodes) ? nodes : []).map((node) => {
             const copy = { ...node };
@@ -7025,6 +7102,27 @@ function createSdkGroupTools() {
 
     // A config whose module already has the fields reuses that module; otherwise the module is rebuilt from the
     // group's template. The pre-check reports a rebuild so it is never a surprise in execution.
+    async function migrationIssues(ctx, module, fieldList) {
+        if (typeof ctx.loadTemplateFields !== 'function') return [];
+        const nodes = await ctx.loadTemplateFields(module.templateId);
+        const fields = buildFieldTree(nodes).fields;
+        return [
+            ...migrationProblems(fieldList, fields, module),
+            ...rebuildGaps(fieldList, fields, module).map((name) => `必填字段「${name}」没有原值、功能组值或预设值`)
+        ];
+    }
+
+    // The module edit page fills empty values from the template presets when it loads, so a page save never
+    // leaves them empty. A module created from a template and never saved still has them empty, and the server
+    // rejects saving it as is (参数错误); the same fill is applied before every save, except to 功能组 fields.
+    function prepareSave(module, fieldList) {
+        const presets = fillPresets(fieldList, groupFieldKeys(module));
+        const empty = emptyMandatory(fieldList);
+        return { presets, empty };
+    }
+
+    const presetNote = (count) => (count ? `，空字段按模板预设值填写 ${count} 个` : '');
+
     async function planModule(ctx, module, config) {
         const base = { kind: 'module', label: '模组字段' };
         if (!config.moduleId) return { ...base, status: 'skip', message: '未绑定模组', needsRebuild: false };
@@ -7036,11 +7134,28 @@ function createSdkGroupTools() {
             const reason = templateMismatch
                 ? `当前模板：${ctx.templateName(templateId)}`
                 : `${result.blocked.length} 个字段缺失或类型不一致`;
+            const problems = await migrationIssues(ctx, module, detail.field_list);
+            if (problems.length) {
+                return { ...base, status: 'error', needsRebuild: true, report: result.report,
+                    message: `无法重建模组：${problems.slice(0, 8).join('；')}` };
+            }
             return { ...base, status: 'change', needsRebuild: true, report: result.report,
                 message: `将重建模组为「${ctx.templateName(module.templateId)}」（${reason}）` };
         }
-        return { ...base, status: result.count ? 'change' : 'same', needsRebuild: false, report: result.report,
-            message: result.count ? `${result.count} 处将修改` : '字段已是目标值' };
+        if (!result.count) return { ...base, status: 'same', needsRebuild: false, report: result.report, message: '字段已是目标值' };
+        const { presets, empty } = prepareSave(module, result.fieldList);
+        if (empty.length) {
+            return { ...base, status: 'error', needsRebuild: false, report: result.report,
+                message: `模板必填字段没有值（也没有预设值），服务端会拒绝保存：${empty.join('、')}` };
+        }
+        return { ...base, status: 'change', needsRebuild: false, report: result.report,
+            message: `${result.count} 处将修改${presetNote(presets)}` };
+    }
+
+    function backupFileName(backup) {
+        const safe = (value) => String(value || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60);
+        const stamp = String(backup.savedAt || '').replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
+        return `模组备份-${safe(backup.appName)}-${safe(backup.configName || backup.configId)}-${stamp}.json`;
     }
 
     function writtenFailure(message, cause) {
@@ -7061,6 +7176,10 @@ function createSdkGroupTools() {
         const templateMismatch = templateId !== id(module.templateId);
         if (!templateMismatch && !result.blocked.length) {
             if (!result.count) return { status: 'same', message: '字段已是目标值' };
+            const { presets, empty } = prepareSave(module, result.fieldList);
+            if (empty.length) {
+                throw new Error('模板必填字段没有值（也没有预设值），服务端会拒绝保存：' + empty.join('、') + '，未保存');
+            }
             await ctx.request('cms', '/system/module_config/update', { data: {
                 id: config.moduleId, name: detail.name == null ? config.moduleName : detail.name,
                 field_list: toSaveShape(result.fieldList), link_id: config.id
@@ -7075,19 +7194,31 @@ function createSdkGroupTools() {
             if (check.count || check.blocked.length) {
                 throw writtenFailure(`已提交修改，但回读后仍有 ${check.count || check.blocked.length} 处与目标值不一致，请到配置中核对`);
             }
-            return { status: 'success', message: `已修改 ${result.count} 处` };
+            return { status: 'success', message: `已修改 ${result.count} 处${presetNote(presets)}` };
         }
 
         let unbound = false;
         let newModuleId = '';
+        let backup = null;
         try {
             const configBody = await ctx.readConfigDetail(config.id);
             const configDetail = configBody && configBody.result;
             if (!configDetail || id(configDetail.module_config_id) !== id(config.moduleId)) {
                 throw new Error('模组关联已变化，请刷新后重试');
             }
+            // Refuse a rebuild that cannot be saved before anything is unbound.
+            const problems = await migrationIssues(ctx, module, fieldList);
+            if (problems.length) {
+                throw new Error('无法重建模组，未解绑旧模组：' + problems.slice(0, 8).join('；'));
+            }
 
             // CMS has no "change template": the old module is unbound and recreated from the group template.
+            // An unbound module can no longer be read, so its values are kept for download first.
+            backup = {
+                savedAt: new Date().toISOString(), appId: config.appId, appName: config.appName,
+                configId: config.id, configName: config.name, moduleId: config.moduleId, moduleName,
+                templateId, templateName: ctx.templateName(templateId), field_list: clone(fieldList)
+            };
             await ctx.sdk('/sdk/config/module_config/delete', { data: { id: config.id } });
             unbound = true;
             await ctx.sdk('/sdk/config/module_config/add', { data: {
@@ -7114,8 +7245,7 @@ function createSdkGroupTools() {
             }
             // A template-created module has empty values; the server rejects saving them, so the empty ones are
             // filled from the template presets exactly as the module edit page does on load.
-            const presetCount = fillPresets(applied.fieldList);
-            const mandatoryEmpty = emptyMandatory(applied.fieldList);
+            const { presets: presetCount, empty: mandatoryEmpty } = prepareSave(module, applied.fieldList);
             if (mandatoryEmpty.length) {
                 throw new Error('模板必填字段没有值（也没有预设值），服务端会拒绝保存：' + mandatoryEmpty.join('、') + '，未保存');
             }
@@ -7131,15 +7261,16 @@ function createSdkGroupTools() {
                 throw writtenFailure(`模组已重建并保存，但回读后仍有 ${verifyResult.count || verifyResult.blocked.length} 处与目标值不一致，请到配置中核对`);
             }
             const lost = dropped || typeChanged ? `，丢弃 ${dropped} 个字段、${typeChanged} 个类型不一致字段` : '';
-            const presets = presetCount ? `，空字段按模板预设值填写 ${presetCount} 个` : '';
-            return { status: 'success', message: `已按新模板重建模组并迁移原值${lost}${presets}` };
+            return { status: 'success', message: `已按新模板重建模组并迁移原值${lost}${presetNote(presetCount)}`, backup };
         } catch (error) {
             const state = unbound
                 ? (newModuleId ? '旧模组已解绑，新模组已创建' : '旧模组已解绑，新模组尚未确认创建')
                 : '模组未改动';
-            const failure = new Error(`${error.message}（${state}），请到配置中核对，未自动重试或回滚`);
+            const kept = unbound ? '；原模组的值可在执行结果中下载备份' : '';
+            const failure = new Error(`${error.message}（${state}），请到配置中核对，未自动重试或回滚${kept}`);
             failure.written = Boolean(error.written || unbound);
             failure.writeStarted = failure.written;
+            if (unbound) failure.backup = backup;
             if (error.auth) failure.auth = true;
             throw failure;
         }
@@ -7269,10 +7400,23 @@ function createSdkGroupTools() {
             { publisher_id: publisherId, publisher_app_id: appId });
     }
 
-    async function readIntegrations(ctx, supplyId, appId, supplyPlacementId) {
-        return listOf(await ctx.request('sdk', '/sdk/integration/index', { params: {
+    // The list is paginated; an app can have more integrations than one page.
+    function readIntegrations(ctx, supplyId, appId, supplyPlacementId) {
+        return readAll(ctx.request, 'sdk', '/sdk/integration/index', {
             supply_id: id(supplyId), supply_app_id: id(appId), supply_placement_id: id(supplyPlacementId)
-        } }));
+        });
+    }
+
+    // A just-created placement's integration may take a moment to appear, so it is read up to `attempts` times.
+    async function findIntegration(ctx, config, supplyPlacement, attempts) {
+        const wait = typeof ctx.wait === 'function' ? ctx.wait : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            if (attempt) await wait(800);
+            const rows = await readIntegrations(ctx, ctx.supplyId, config.appId, supplyPlacement.id);
+            const found = rows.find((row) => id(row.supply_placement_id) === id(supplyPlacement.id));
+            if (found) return found;
+        }
+        return null;
     }
 
     // 集成位置 hangs on an internal private supply placement (价格 0); its internal id is what the
@@ -7348,7 +7492,7 @@ function createSdkGroupTools() {
         const counts = { supply: 0, integration: 0, placement: 0, activate: 0, bind: 0 };
         for (const item of state.placements) {
             if (!item.supplyPlacement) counts.supply++;
-            if (!item.integration) counts.integration++;
+            else if (!item.integration) counts.integration++;
             if (!item.networkPlacement) counts.placement++;
             else if (item.networkPlacement.status !== 'active') counts.activate++;
             let bound = false;
@@ -7361,8 +7505,8 @@ function createSdkGroupTools() {
         }
         const parts = [
             state.networkApp ? '' : '创建联盟应用 1 个',
-            counts.supply ? `创建内部私有广告位 ${counts.supply} 个（价格 0）` : '',
-            counts.integration ? `创建集成 ${counts.integration} 个` : '',
+            counts.supply ? `创建内部私有广告位 ${counts.supply} 个（价格 0，CMS 随之生成集成）` : '',
+            counts.integration ? `补建集成 ${counts.integration} 个` : '',
             counts.placement ? `创建联盟位置 ${counts.placement} 个` : '',
             counts.activate ? `启用联盟位置 ${counts.activate} 个` : '',
             counts.bind ? `加入集成默认渠道 ${counts.bind} 个` : ''
@@ -7396,6 +7540,11 @@ function createSdkGroupTools() {
                 // An internal private placement (价格 0) carries the integration.
                 let supplyPlacement = item.supplyPlacement;
                 if (!supplyPlacement) {
+                    // Re-read right before writing: an earlier run may already have created it.
+                    const freshSupply = await readSspPlacements(ctx, state.publisherId, id(config.appId));
+                    supplyPlacement = freshSupply.find((row) => text(row.placement_id) === item.placementId) || null;
+                }
+                if (!supplyPlacement) {
                     const sspType = await resolveSspType(ctx, networkConfig, item.tpl, state.publisherId);
                     await ctx.request('ssp', '/ssp/publisher/placement/add', { data: {
                         publisher_id: state.publisherId, placement_id: item.placementId, publisher_app_id: id(config.appId),
@@ -7406,6 +7555,7 @@ function createSdkGroupTools() {
                     const afterSupply = await readSspPlacements(ctx, state.publisherId, id(config.appId));
                     supplyPlacement = afterSupply.find((row) => text(row.placement_id) === item.placementId) || null;
                     if (!supplyPlacement) throw writtenFailure(`已提交创建内部广告位 ${label}，但回读未找到，请刷新核对`);
+                    notes.push('已创建内部私有广告位');
                     await ctx.request('ssp', '/ssp/publisher/placement/setSettlementMode',
                         { data: { id: id(supplyPlacement.id), unit: 2 } });
                     await ctx.request('ssp', '/ssp/publisher/placement/settlement/add', { data: {
@@ -7414,20 +7564,32 @@ function createSdkGroupTools() {
                     } });
                     await ctx.request('ssp', '/ssp/publisher/placement/status/update',
                         { data: { id: id(supplyPlacement.id), status: 'active' } });
-                    await ctx.request('ssp', '/ssp/publisher/placement/sync', { data: { id: id(supplyPlacement.id) } });
-                    notes.push('已创建内部私有广告位（价格 0）');
+                    notes[notes.length - 1] = '已创建内部私有广告位（价格 0）并启用';
                 }
 
-                let integration = item.integration;
+                // CMS derives the SDK supply placement and its integration when it creates the SSP placement, so the
+                // integration is read, not added; only an older placement that lost its integration gets one added.
+                let integration = item.integration
+                    || await findIntegration(ctx, config, supplyPlacement, notes.length ? 3 : 1);
                 if (!integration) {
-                    await ctx.request('sdk', '/sdk/integration/add', { data: {
-                        supply_id: id(ctx.supplyId), supply_app_id: id(config.appId),
-                        supply_placement_id: [id(supplyPlacement.id)]
-                    } });
-                    const afterIntegrations = await readIntegrations(ctx, ctx.supplyId, config.appId, supplyPlacement.id);
-                    integration = afterIntegrations.find((row) => id(row.supply_placement_id) === id(supplyPlacement.id)) || null;
-                    if (!integration) throw writtenFailure(`已提交创建集成 ${label}，但回读未找到，请刷新核对`);
-                    notes.push('已创建集成');
+                    let duplicate = false;
+                    try {
+                        await ctx.request('sdk', '/sdk/integration/add', { data: {
+                            supply_id: id(ctx.supplyId), supply_app_id: id(config.appId),
+                            supply_placement_id: [id(supplyPlacement.id)]
+                        } });
+                    } catch (error) {
+                        // 重复添加: the integration exists but was not visible yet; read it again below.
+                        if (error.auth || !/重复/.test(error.message)) throw error;
+                        duplicate = true;
+                    }
+                    integration = await findIntegration(ctx, config, supplyPlacement, 3);
+                    if (!integration) {
+                        throw writtenFailure(duplicate
+                            ? `CMS 提示 ${label} 的集成已存在，但读取不到，请刷新核对`
+                            : `已提交创建集成 ${label}，但回读未找到，请刷新核对`);
+                    }
+                    if (!duplicate) notes.push('已补建集成');
                 }
 
                 let placement = item.networkPlacement;
@@ -7538,7 +7700,7 @@ function createSdkGroupTools() {
                 details.push({ kind: op.kind, label: op.label, ...outcome });
             } catch (error) {
                 details.push({ kind: op.kind, label: op.label, status: 'failed', message: error.message,
-                    written: Boolean(error.written || error.writeStarted) });
+                    written: Boolean(error.written || error.writeStarted), ...(error.backup ? { backup: error.backup } : {}) });
                 if (error.auth || ctx.authFailed()) break;
             }
         }
@@ -8156,6 +8318,7 @@ function createSdkGroupTools() {
                   <div v-for="item in row.result.details" :key="'run-' + item.kind" class="apicmob-gt-op">
                     <el-tag size="mini" :type="runTag(item.status)">{{ runLabel(item.status) }}</el-tag>
                     <span>{{ item.label }}：{{ item.message }}</span>
+                    <el-button v-if="item.backup" type="text" size="mini" @click="downloadBackup(item.backup)">下载原模组备份</el-button>
                   </div>
                 </div>
               </div>
@@ -8182,6 +8345,7 @@ function createSdkGroupTools() {
                 <el-tag size="mini" :type="runTag(row.result.status)">{{ runLabel(row.result.status) }}</el-tag>
                 <span class="apicmob-gt-op__text" :title="row.result.message">{{ row.result.message }}</span>
               </div>
+              <el-button v-if="backupOf(row)" type="text" size="mini" @click.stop="downloadBackup(backupOf(row))">下载原模组备份</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -8428,6 +8592,23 @@ function createSdkGroupTools() {
                 appLabel(app) { return [text(app.name) || `应用 ${app.id}`, text(app.bundle_id)].filter(Boolean).join(' · '); },
                 resourceLabel(item) { return `${item.resource} · ${versionText(item.resource_ver)}${item.description ? ' · ' + item.description : ''}`; },
                 previewRowClass({ row }) { return row.result && row.result.status === 'running' ? 'apicmob-gt-row--running' : ''; },
+                backupOf(row) {
+                    const item = row.result && Array.isArray(row.result.details)
+                        ? row.result.details.find((detail) => detail.backup) : null;
+                    return item ? item.backup : null;
+                },
+                downloadBackup(backup) {
+                    const doc = ctx.win.document;
+                    const blob = new ctx.win.Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+                    const url = ctx.win.URL.createObjectURL(blob);
+                    const link = doc.createElement('a');
+                    link.href = url;
+                    link.download = backupFileName(backup);
+                    doc.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    ctx.win.setTimeout(() => ctx.win.URL.revokeObjectURL(url), 5000);
+                },
 
                 persist(groups) {
                     try {
@@ -9071,13 +9252,9 @@ function createSdkGroupTools() {
             loadInterfaces: () => cached('interfaces', () => readAll(request, 'sdk', '/sdk/router/index', { keyword: '' }), 60 * 1000),
             loadSupplies: () => cached('supplies', async () => listOf(await request('sdk', '/sdk/supply/all'))),
             // One read per edit/apply session; a missing placement stays missing while the session runs.
-            loadSspPlacements: (publisherId, appId) => cached(`ssp:${publisherId}:${appId}`,
-                () => readAll(request, 'ssp', '/ssp/publisher/placement/index',
-                    { publisher_id: publisherId, publisher_app_id: appId }), 30 * 1000),
-            loadIntegrations: (appId, supplyPlacementId) => cached(`integration:${ctx.supplyId}:${appId}:${supplyPlacementId}`,
-                async () => listOf(await request('sdk', '/sdk/integration/index', { params: {
-                    supply_id: ctx.supplyId, supply_app_id: appId, supply_placement_id: supplyPlacementId
-                } })), 30 * 1000),
+            // Read fresh each time: an integration or placement created moments ago must be seen by the next step.
+            loadSspPlacements: (publisherId, appId) => readSspPlacements(ctx, publisherId, appId),
+            loadIntegrations: (appId, supplyPlacementId) => readIntegrations(ctx, ctx.supplyId, appId, supplyPlacementId),
             readConfigDetail: (configId) => request('sdk', '/sdk/config/detail', { params: { id: configId } }),
             migrateValues: (oldFieldList, newFieldList) => {
                 if (applyTemplate && typeof applyTemplate.migrateValues === 'function') {
@@ -9149,7 +9326,7 @@ function createSdkGroupTools() {
         createRequest, listOf, readAll, mapLimit,
         segmentOf, buildFieldTree, uiValueOf, defaultUiValue, serializeValue, displayValue,
         locateField, applyFieldChanges, toSaveShape,
-        presetValue, fillPresets, emptyMandatory,
+        presetValue, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,
         normalizeGroup, loadGroups, saveGroups, summarizeGroup,
         normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable,
         findSdkMenu, ensureMenu, removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute,

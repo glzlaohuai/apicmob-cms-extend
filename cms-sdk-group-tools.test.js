@@ -2,172 +2,582 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const tools = require('./src/features/sdk-group-tools');
+
 const {
-    TOOLS_PARAM, SDK_ROUTE, createRequest, listOf, listAll,
-    resourceReplace, findFieldByExport, collectLeafFields,
-    readGroups, saveGroups, boot
-} = require('./src/features/sdk-group-tools');
+    STORAGE_KEY, PAGES, MENU_MARK, createRequest, readAll, mapLimit, buildFieldTree, uiValueOf, defaultUiValue,
+    serializeValue, displayValue, applyFieldChanges, toSaveShape, normalizeGroup, loadGroups, saveGroups, summarizeGroup,
+    normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable, findSdkMenu, ensureMenu,
+    removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute, boot
+} = tools;
 
-const result = (list, count = list.length) => ({ count, result: { list } });
+const page = (list, count = list.length) => ({ code: 200, count, result: { list } });
 
-test('request picks the service host, sends the token, and flags auth failure', async () => {
+function fakeWin(fetch) {
+    return { document: { cookie: '' }, fetch, AbortSignal };
+}
+
+test('requests go to the service host with the page version and flag a rejected login', async () => {
     const calls = [];
-    const win = { document: { cookie: '' }, fetch: async (url, options) => {
-        calls.push({ url: String(url), options });
-        return { ok: true, json: async () => ({ code: 200, result: { list: [] } }) };
-    }, AbortSignal };
-    const request = createRequest(win, () => '9.9.9');
-    await request('sdk', '/sdk/supply/all', {});
-    await request('cms', '/system/config_template/all', { params: { id: 5 } });
-    assert.equal(new URL(calls[0].url).origin, 'https://cms-sdk-api.apicmob.com');
-    assert.equal(new URL(calls[0].url).pathname, '/api/cms2/sdk/supply/all');
-    assert.equal(new URL(calls[1].url).origin, 'https://cmsapi.apicmob.com');
-    assert.equal(calls[0].options.headers['x-token'], '9.9.9');
+    const win = fakeWin(async (url, options) => {
+        calls.push({ url: new URL(url), options });
+        return { ok: true, status: 200, json: async () => ({ code: 200, result: { list: [] } }) };
+    });
+    const request = createRequest(win, () => '8.3.3');
+    await request('sdk', '/sdk/supply/all', { params: { supply_id: 7, skip: undefined } });
+    await request('cms', '/system/module_config/update', { data: { id: '9' } });
+    assert.equal(calls[0].url.origin, 'https://cms-sdk-api.apicmob.com');
+    assert.equal(calls[0].url.pathname, '/api/cms2/sdk/supply/all');
+    assert.equal(calls[0].url.searchParams.get('supply_id'), '7');
+    assert.equal(calls[0].url.searchParams.has('skip'), false);
     assert.equal(calls[0].options.method, 'GET');
-    assert.equal(calls[1].options.method, 'GET');
-    assert.equal(new URL(calls[1].url).searchParams.get('id'), '5');
+    assert.equal(calls[0].options.headers['x-token'], '8.3.3');
+    assert.equal(calls[0].options.credentials, 'include');
+    assert.equal(calls[1].url.origin, 'https://cmsapi.apicmob.com');
+    assert.equal(calls[1].options.method, 'POST');
+    assert.equal(calls[1].options.headers['content-type'], 'application/json;charset=UTF-8');
+    assert.deepEqual(JSON.parse(calls[1].options.body), { id: '9' });
 
-    const win401 = { document: { cookie: '' }, fetch: async () => ({ ok: true, json: async () => ({ code: 401, msg: 'token失效' }) }), AbortSignal };
-    const failing = createRequest(win401, () => '9.9.9');
-    await assert.rejects(failing('sdk', '/sdk/supply/all', {}), (err) => err.auth === true);
+    let notified = 0;
+    const rejected = createRequest(fakeWin(async () => ({ ok: true, status: 200, json: async () => ({ code: 401, msg: 'token失效' }) })),
+        () => '8.3.3', () => { notified++; });
+    await assert.rejects(rejected('sdk', '/sdk/supply/all'), (error) => error.auth === true);
+    assert.equal(notified, 1);
+    const business = createRequest(fakeWin(async () => ({ ok: true, status: 200, json: async () => ({ code: 500, msg: '参数错误' }) })), () => 'v');
+    await assert.rejects(business('sdk', '/sdk/x'), (error) => !error.auth && /参数错误/.test(error.message));
+    const http = createRequest(fakeWin(async () => ({ ok: false, status: 502, json: async () => ({}) })), () => 'v');
+    await assert.rejects(http('sdk', '/sdk/x'), /HTTP 502/);
 });
 
-test('request POSTs JSON bodies with content-type', async () => {
-    const calls = [];
-    const win = { document: { cookie: '' }, fetch: async (url, options) => {
-        calls.push(options);
-        return { ok: true, json: async () => ({ code: 200 }) };
-    }, AbortSignal };
-    const request = createRequest(win, () => '1.0');
-    await request('sdk', '/sdk/config/module_config/add', { data: { id: 7, name: 'x' } });
-    assert.equal(calls[0].method, 'POST');
-    assert.equal(calls[0].headers['content-type'], 'application/json;charset=UTF-8');
-    assert.deepEqual(JSON.parse(calls[0].body), { id: 7, name: 'x' });
-});
-
-test('listOf accepts both bare arrays and paged result shapes', () => {
-    assert.deepEqual(listOf({ result: [1, 2] }), [1, 2]);
-    assert.deepEqual(listOf({ result: { list: [3] } }), [3]);
-    assert.deepEqual(listOf({}), []);
-    assert.deepEqual(listOf(null), []);
-});
-
-test('listAll pages until a short page and collects rows', async () => {
-    const pages = [result(Array.from({ length: 100 }, (_, i) => i)), result([100])];
-    let call = 0;
-    const request = async () => pages[call++];
-    const rows = await listAll(request, 'sdk', '/sdk/config/all', { supply_app_id: 'a1' });
+test('lists are read page by page until a short page, the reported count or a page without new rows', async () => {
+    const full = Array.from({ length: 100 }, (_, index) => ({ id: index }));
+    let calls = 0;
+    const rows = await readAll(async () => { calls++; return calls === 1 ? page(full, 0) : page([{ id: 100 }], 0); }, 'sdk', '/sdk/config/all');
     assert.equal(rows.length, 101);
-    assert.equal(call, 2);
+    assert.equal(calls, 2);
+
+    calls = 0;
+    const counted = await readAll(async () => { calls++; return page(full, 100); }, 'sdk', '/sdk/router/index');
+    assert.equal(counted.length, 100);
+    assert.equal(calls, 1);
+
+    calls = 0;
+    const repeated = await readAll(async () => { calls++; return page(full, 0); }, 'sdk', '/sdk/config/all');
+    assert.equal(repeated.length, 100);
+    assert.equal(calls, 2);
+
+    await assert.rejects(readAll(async () => ({ code: 200, result: {} }), 'sdk', '/sdk/x'), /格式异常/);
 });
 
-test('resourceReplace runs delete, duplicate-check, add and weight-restore in order', async () => {
-    const calls = [];
-    let bindings = [{ id: 'b-old', config_id: 'c1', resource_id: 'r-old', weight: 40, status: 'active' }];
-    const request = async (service, path, { params, data } = {}) => {
-        calls.push({ path, data });
-        if (path === '/sdk/config/resource/index') return result(bindings);
-        if (path === '/sdk/config/resource/add/duplication') return result([]);
-        if (path === '/sdk/config/resource/add') { bindings = [{ id: 'b-new', config_id: 'c1', resource_id: 'r-new', weight: 0, status: 'active' }]; return { code: 200 }; }
-        if (path === '/sdk/config/resource/update') { bindings[0].weight = data.weight; return { code: 200 }; }
-        return { code: 200 };
-    };
-    const added = await resourceReplace(request, 'resource', 'c1', 'b-old', 'r-new', 40);
-    // resourceReplace does not pre-read bindings; it goes straight to delete
-    assert.equal(calls.map(({ path }) => path).join('|'),
-        '/sdk/config/resource/delete|/sdk/config/resource/add/duplication|/sdk/config/resource/add|/sdk/config/resource/index|/sdk/config/resource/update');
-    assert.equal(added.weight, 40);
+test('parallel reads never exceed the limit and stop after a failure', async () => {
+    let running = 0;
+    let peak = 0;
+    const done = await mapLimit([1, 2, 3, 4, 5, 6, 7, 8, 9], 4, async (value) => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        running--;
+        return value * 2;
+    });
+    assert.equal(peak, 4);
+    assert.deepEqual(done, [2, 4, 6, 8, 10, 12, 14, 16, 18]);
+
+    const seen = [];
+    await assert.rejects(mapLimit([1, 2, 3, 4, 5, 6], 1, async (value) => {
+        seen.push(value);
+        if (value === 2) throw new Error('boom');
+    }), /boom/);
+    assert.deepEqual(seen, [1, 2]);
 });
 
-test('resourceReplace does not update the weight when it already matches', async () => {
-    const calls = [];
-    const bindings = [{ id: 'b-new', resource_id: 'r-new', weight: 30 }];
-    const request = async (_s, path) => {
-        calls.push(path);
-        if (path === '/sdk/config/resource2/index') return result(bindings);
-        return { code: 200, result: { list: [] } };
-    };
-    await resourceReplace(request, 'resource2', 'c1', 'b-old', 'r-new', 30);
-    assert.ok(!calls.includes('/sdk/config/resource2/update'));
+const templateTree = [
+    { name: '广告', export: 'ad', type: 'object', children: [
+        { name: '开关', export: 'enable', type: 'switch', preset: '1', mandatory: 1 },
+        { name: '超时', export: 'timeout', type: 'number', min: '100', max: '100000000000', optional: 1 },
+        { name: '无导出', export: '', type: 'string' }
+    ] },
+    { name: '渠道', export: 'channels', type: 'object_array', children: [
+        { name: '权重', export: 'weight', type: 'number', min: '-100000000000', max: '100' }
+    ] },
+    { name: '样式', export: 'styles', type: 'select', preset: 'a,b,c' }
+];
+
+test('the template tree lists every leaf with its export path, array flag and limits', () => {
+    const { tree, fields } = buildFieldTree(templateTree);
+    assert.deepEqual(tree.map((node) => node.key), ['ad', 'channels', 'styles']);
+    assert.equal(tree[0].container, true);
+    assert.deepEqual(tree[0].children.map((node) => node.key), ['ad/enable', 'ad/timeout', 'ad/#无导出']);
+    assert.deepEqual([...fields.keys()], ['ad/enable', 'ad/timeout', 'ad/#无导出', 'channels/weight', 'styles']);
+    assert.deepEqual(fields.get('ad/enable').names, ['广告', '开关']);
+    assert.equal(fields.get('ad/enable').mandatory, true);
+    assert.equal(fields.get('ad/timeout').min, 100);
+    assert.equal(fields.get('ad/timeout').max, undefined);
+    assert.equal(fields.get('ad/timeout').optional, true);
+    assert.equal(fields.get('channels/weight').inArray, true);
+    assert.equal(fields.get('channels/weight').min, undefined);
+    assert.equal(fields.get('channels/weight').max, 100);
+    assert.deepEqual(fields.get('styles').options, ['a', 'b', 'c']);
 });
 
-test('findFieldByExport walks children and array row templates', () => {
-    const tree = [
-        { name: 'a', export: 'a', type: 'object', children: [
-            { name: 'b', export: 'b', type: 'string', field_value: 'x' },
-            { name: 'c', export: 'c', type: 'object_array', template_object_array: [
-                { name: 'd', export: 'd', type: 'number', field_value: 1 }
-            ], children_object_array: [] }
-        ] }
+test('values are stored the way the module edit page saves them and validated against the template', () => {
+    const field = (type, extra = {}) => ({ type, mandatory: false, options: [], preset: '', ...extra });
+    assert.deepEqual(serializeValue(field('switch'), '1'), { value: '1' });
+    assert.ok(serializeValue(field('switch'), true).error);
+    assert.deepEqual(serializeValue(field('number'), 1.50), { value: '1.5' });
+    assert.deepEqual(serializeValue(field('number'), undefined), { value: '' });
+    assert.ok(serializeValue(field('number', { mandatory: true }), undefined).error);
+    assert.match(serializeValue(field('number', { min: 100 }), 99).error, /不能小于 100/);
+    assert.match(serializeValue(field('number', { max: 10 }), 11).error, /不能大于 10/);
+    assert.deepEqual(serializeValue(field('select'), ['a', 'b']), { value: 'a,b' });
+    assert.deepEqual(serializeValue(field('string_array'), [' x ', '', 'y']), { value: 'x,y' });
+    assert.match(serializeValue(field('string_array'), ['a,b']).error, /逗号/);
+    assert.deepEqual(serializeValue(field('number_array'), ['1', '2.50']), { value: '1,2.5' });
+    assert.match(serializeValue(field('number_array'), ['1', 'x']).error, /数字/);
+    assert.deepEqual(serializeValue(field('range'), { base: 1, step: 0.5 }), { value: '1,0.5' });
+    assert.deepEqual(serializeValue(field('range'), { base: undefined, step: 2 }), { value: ',2' });
+    assert.deepEqual(serializeValue(field('string'), 'abc'), { value: 'abc' });
+    assert.match(serializeValue(field('string', { max: 2 }), 'abc').error, /最多 2/);
+    assert.ok(serializeValue(field('text', { mandatory: true }), '').error);
+
+    assert.equal(uiValueOf(field('number'), '3000'), 3000);
+    assert.equal(uiValueOf(field('number'), ''), undefined);
+    assert.deepEqual(uiValueOf(field('select'), 'a,b'), ['a', 'b']);
+    assert.deepEqual(uiValueOf(field('range'), '2,5'), { base: 2, step: 5 });
+    assert.equal(uiValueOf(field('switch'), 'x'), '0');
+    assert.equal(defaultUiValue(field('switch', { preset: '1' })), '1');
+    assert.equal(defaultUiValue(field('single_select', { options: ['x', 'y'] })), 'x');
+    assert.deepEqual(defaultUiValue(field('range', { preset: '5-10' })), { base: 5, step: 10 });
+    assert.equal(displayValue({ type: 'switch' }, '1'), '开启');
+    assert.equal(displayValue({ type: 'number' }, ''), '（空）');
+});
+
+function moduleTree() {
+    return [
+        { id: 1, name: '广告', export: 'ad', type: 'object', template_object_array: [], children_object_array: [], children: [
+            { id: 2, name: '开关', export: 'enable', type: 'switch', field_value: '0' },
+            { id: 3, name: '超时', export: 'timeout', type: 'number', field_value: '3000', optional: 1, optional_value: 1 }
+        ] },
+        { id: 4, name: '渠道', export: 'channels', type: 'object_array',
+            template_object_array: [{ name: '权重', export: 'weight', type: 'number', field_value: '' }],
+            children_object_array: [
+                [{ id: 5, name: '权重', export: 'weight', type: 'number', field_value: '10' }],
+                [{ id: 6, name: '权重', export: 'weight', type: 'number', field_value: '20' }]
+            ] },
+        { id: 7, name: '空列表', export: 'empty', type: 'object_array', template_object_array: [{ export: 'x', type: 'string' }], children_object_array: [] }
     ];
-    assert.equal(findFieldByExport(tree, 'b').name, 'b');
-    assert.equal(findFieldByExport(tree, 'd').field_value, 1);
-    assert.equal(findFieldByExport(tree, 'missing'), null);
+}
+
+const groupFields = [
+    { key: 'ad/enable', path: ['ad', 'enable'], names: ['广告', '开关'], type: 'switch', value: '1' },
+    { key: 'ad/timeout', path: ['ad', 'timeout'], names: ['广告', '超时'], type: 'number', value: '5000', optional: true },
+    { key: 'channels/weight', path: ['channels', 'weight'], names: ['渠道', '权重'], type: 'number', value: '20', inArray: true }
+];
+
+test('field changes reach nested objects and every array row, switch on optional fields and keep the original', () => {
+    const original = moduleTree();
+    const result = applyFieldChanges(original, groupFields);
+    assert.equal(result.count, 3);
+    assert.deepEqual(result.blocked, []);
+    assert.deepEqual(result.report.map((item) => item.status), ['change', 'change', 'change']);
+    assert.deepEqual(result.report[1].changes, [{ rows: [], before: '3000', after: '5000', enabled: ['超时'] }]);
+    assert.deepEqual(result.report[2].changes, [{ rows: [1], before: '10', after: '20', enabled: [] }]);
+    const ad = result.fieldList[0].children;
+    assert.equal(ad[0].field_value, '1');
+    assert.equal(ad[1].field_value, '5000');
+    assert.equal(ad[1].optional_value, 0);
+    assert.equal(original[0].children[0].field_value, '0', 'the read result is not modified');
+
+    const again = applyFieldChanges(result.fieldList, groupFields);
+    assert.equal(again.count, 0);
+    assert.deepEqual(again.report.map((item) => item.status), ['same', 'same', 'same']);
+
+    const odd = applyFieldChanges(original, [
+        { path: ['ad', 'missing'], names: ['广告', '缺失'], type: 'string', value: 'x' },
+        { path: ['ad', 'enable'], names: ['广告', '开关'], type: 'number', value: '1' },
+        { path: ['empty', 'x'], names: ['空列表', 'x'], type: 'string', value: 'y' }
+    ]);
+    assert.deepEqual(odd.report.map((item) => item.status), ['missing', 'type', 'empty']);
+    assert.equal(odd.blocked.length, 2);
 });
 
-test('collectLeafFields flattens leaves with dotted paths and skips containers', () => {
-    const tree = [
-        { name: 'sw', export: 'sw', type: 'boolean', field_value: 0 },
-        { name: 'grp', export: 'grp', type: 'object', children: [
-            { name: 'url', export: 'url', type: 'string', field_value: '' }
-        ] }
-    ];
-    const leaves = collectLeafFields(tree, '');
-    assert.deepEqual(leaves.map(({ export: e }) => e), ['sw', 'url']);
-    assert.equal(leaves[1].path, 'grp.url');
+test('the saved field list has the shape the module edit page submits', () => {
+    const saved = toSaveShape(moduleTree());
+    assert.equal('template_object_array' in saved[0], false);
+    assert.equal('children_object_array' in saved[0], false);
+    assert.equal(saved[0].children.length, 2);
+    assert.equal('template_object_array' in saved[1], false);
+    assert.equal('children' in saved[1], false);
+    assert.deepEqual(saved[1].children_object_array.map((row) => row.map((node) => node.field_value)), [['10'], ['20']]);
+    assert.deepEqual(saved[2].children_object_array, []);
+    assert.equal(saved[0].children[1].optional_value, 1, 'untouched values are sent unchanged');
 });
 
-test('group storage round-trips through readGroups/saveGroups', () => {
+test('saved 功能组 survive a reload and corrupted entries are dropped', () => {
     const store = new Map();
-    const win = { localStorage: {
-        getItem: (k) => (store.has(k) ? store.get(k) : null),
-        setItem: (k, v) => store.set(k, v)
-    } };
-    assert.deepEqual(readGroups(win), []);
-    saveGroups(win, [{ name: 'g1', configs: ['c1', 'c2'] }]);
-    assert.deepEqual(readGroups(win), [{ name: 'g1', configs: ['c1', 'c2'] }]);
+    const storage = { getItem: (key) => (store.has(key) ? store.get(key) : null), setItem: (key, value) => store.set(key, value) };
+    assert.deepEqual(loadGroups(storage), []);
+    const group = normalizeGroup({ id: 'g1', name: ' 开屏 ', remark: '', createdAt: 1, updatedAt: 2,
+        module: { templateId: 7, templateName: '开屏模板', fields: [{ path: ['ad', 'enable'], names: ['广告', '开关'], type: 'switch', value: '1' }] },
+        resources: [{ channel: 'resource', source: { id: 1, resource: 'banner', resource_ver: '01' }, target: { id: 2, resource: 'banner', resource_ver: '02' } },
+            { channel: 'other', source: { id: 1 }, target: { id: 2 } }],
+        interfaces: [{ id: 9, api: 'ad', route: '/ad' }, { api: 'no-id' }] });
+    saveGroups(storage, [group, { broken: true }]);
+    assert.deepEqual(JSON.parse(store.get(STORAGE_KEY)).version, 1);
+    const loaded = loadGroups(storage);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].name, '开屏');
+    assert.equal(loaded[0].module.templateId, '7');
+    assert.equal(loaded[0].module.fields[0].key, 'ad/enable');
+    assert.deepEqual(loaded[0].resources.map((rule) => rule.channel), ['resource']);
+    assert.deepEqual(loaded[0].interfaces.map((item) => item.id), [9]);
+    assert.deepEqual(summarizeGroup(loaded[0]).map((item) => item.key), ['module', 'resource', 'interfaces']);
+    store.set(STORAGE_KEY, '{oops');
+    assert.deepEqual(loadGroups(storage), []);
 });
 
-test('route regex matches SDK pages only', () => {
-    assert.ok(SDK_ROUTE.test('#/sdk/config/overview'));
-    assert.ok(SDK_ROUTE.test('#/sdk/integration/overview?id=3'));
-    assert.ok(!SDK_ROUTE.test('#/dsp/supply/manage'));
-    assert.ok(!SDK_ROUTE.test('#/ssp/media-details'));
-    assert.equal(TOOLS_PARAM, 'apicmob-sdk-group-tools');
+test('config rows keep the module link and treat a zero module id as unbound', () => {
+    const app = { id: 3, name: 'App' };
+    assert.deepEqual(normalizeConfig({ id: 10, name: 'c', type: 3, status: 'active', module_config_id: 55, module_config_name: 'm' }, app),
+        { key: '10', id: '10', name: 'c', type: 3, status: 'active', moduleId: '55', moduleName: 'm', appId: '3', appName: 'App' });
+    assert.equal(normalizeConfig({ id: 11, type: 3, module_config_id: 0 }, app).moduleId, '');
 });
 
-test('boot adds and removes the entry button with the SDK route', () => {
+function makeCtx(handlers, core) {
+    const calls = [];
+    let auth = false;
+    async function request(service, path, { params, data } = {}) {
+        calls.push({ service, path, params, data });
+        const handler = handlers[path];
+        if (!handler) throw new Error(`unexpected ${path}`);
+        return handler({ params, data });
+    }
+    const ctx = { request, sdk: (path, options) => request('sdk', path, options), core,
+        templateName: (templateId) => `模板 ${templateId}`, authFailed: () => auth };
+    return { ctx, calls, expireLogin: () => { auth = true; } };
+}
+
+const config = { key: '10', id: '10', name: '活跃配置', type: 3, status: 'active', moduleId: '55', moduleName: '模组', appId: '3', appName: 'App' };
+
+test('module fields are written with the module edit payload, then read back', async () => {
+    let stored = moduleTree();
+    const updates = [];
+    const { ctx, calls } = makeCtx({
+        '/system/module_config/detail': ({ params }) => {
+            assert.equal(params.id, '55');
+            return { code: 200, result: { name: '模组', module_config_template_id: 7, field_list: JSON.parse(JSON.stringify(stored)) } };
+        },
+        '/system/module_config/update': ({ data }) => {
+            updates.push(data);
+            stored = data.field_list;
+            return { code: 200 };
+        }
+    });
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const planned = await planConfig(ctx, group, config);
+    assert.deepEqual(planned.map((op) => [op.kind, op.status, op.message]), [['module', 'change', '3 处将修改']]);
+    assert.equal(actionable(planned), true);
+    assert.equal(updates.length, 0, 'the pre-check only reads');
+
+    const result = await executeConfig(ctx, group, config, planned);
+    assert.equal(result.status, 'success');
+    assert.equal(updates.length, 1);
+    assert.deepEqual(Object.keys(updates[0]).sort(), ['field_list', 'id', 'link_id', 'name']);
+    assert.equal(updates[0].id, '55');
+    assert.equal(updates[0].link_id, '10');
+    assert.equal(updates[0].name, '模组');
+    assert.equal('template_object_array' in updates[0].field_list[1], false);
+    assert.equal(updates[0].field_list[0].children[0].field_value, '1');
+    assert.deepEqual(calls.map((call) => call.path), ['/system/module_config/detail', '/system/module_config/detail',
+        '/system/module_config/update', '/system/module_config/detail']);
+});
+
+test('a module write that does not read back as expected is reported as written but unverified', async () => {
+    const { ctx } = makeCtx({
+        '/system/module_config/detail': () => ({ code: 200, result: { name: '模组', module_config_template_id: 7, field_list: moduleTree() } }),
+        '/system/module_config/update': () => ({ code: 200 })
+    });
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const result = await executeConfig(ctx, group, config, [{ kind: 'module', label: '模组字段', status: 'change' }]);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.details[0].written, true);
+    assert.match(result.message, /回读后仍有 3 处/);
+});
+
+test('configs without a module, with another template or missing fields are not written', async () => {
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const unbound = await planConfig(makeCtx({}).ctx, group, { ...config, moduleId: '' });
+    assert.deepEqual(unbound.map((op) => [op.status, op.message]), [['skip', '未绑定模组']]);
+
+    const other = makeCtx({ '/system/module_config/detail': () => ({ code: 200, result: { module_config_template_id: 8, field_list: [] } }) });
+    const differs = await planConfig(other.ctx, group, config);
+    assert.deepEqual(differs.map((op) => [op.status, op.message]), [['skip', '模板不同：模板 8']]);
+
+    const missing = makeCtx({ '/system/module_config/detail': () => ({ code: 200, result: { module_config_template_id: 7, field_list: [] } }) });
+    const blocked = await planConfig(missing.ctx, group, config);
+    assert.equal(blocked[0].status, 'error');
+    assert.match(blocked[0].message, /不存在/);
+    assert.equal(actionable(blocked), false);
+});
+
+test('辅料 replacement follows the existing verified replace and skips configs without the source', async () => {
+    const rule = { channel: 'resource2', source: { id: 1, resource: 'banner', resource_ver: '01' }, target: { id: 2, resource: 'banner', resource_ver: '02' } };
+    assert.deepEqual(inspectBindings(rule, []), { status: 'skip', message: '未引用源辅料' });
+    assert.equal(inspectBindings(rule, [{ resource_id: 2 }]).status, 'same');
+    assert.equal(inspectBindings(rule, [{ resource_id: 1 }, { resource_id: 2 }]).status, 'error');
+    assert.equal(inspectBindings(rule, [{ resource_id: 1, status: 'suspend' }]).status, 'skip');
+    const binding = { id: 'b1', resource_id: 1, status: 'active', resource_resource_ver: '01' };
+    assert.equal(inspectBindings(rule, [binding]).status, 'change');
+
+    const replaced = [];
+    const catalog = [{ id: 1 }, { id: 2 }];
+    const core = {
+        allRows: async (request, path, params) => {
+            assert.equal(path, '/sdk/config/resource2/index');
+            assert.deepEqual(params, { config_id: '10' });
+            return [binding];
+        },
+        replace: async (...args) => { replaced.push(args); return { resource_resource_ver: '02' }; }
+    };
+    const { ctx } = makeCtx({}, core);
+    const group = { module: null, resources: [rule], interfaces: [] };
+    const planned = await planConfig(ctx, group, config);
+    assert.deepEqual(planned.map((op) => [op.kind, op.label, op.status]), [['resource2', '辅料2', 'change']]);
+    const result = await executeConfig(ctx, group, config, planned, catalog);
+    assert.equal(result.status, 'success');
+    assert.equal(replaced.length, 1);
+    const [, channel, configId, displayed, selected, canSubmit, , guard, passedCatalog] = replaced[0];
+    assert.equal(channel, 'resource2');
+    assert.equal(configId, '10');
+    assert.equal(displayed, binding);
+    assert.equal(selected, rule.target);
+    assert.equal(canSubmit(), true);
+    assert.equal(guard, undefined);
+    assert.equal(passedCatalog, catalog);
+});
+
+test('only interfaces a config lacks are added, and the addition is read back', async () => {
+    const wanted = [{ id: 1, api: 'ad', route: '/ad' }, { id: 2, api: 'log', route: '/log' }, { id: 3, api: 'gone', route: '/gone' }];
+    const state = inspectInterfaces(wanted, { bound: [{ id: 'x', api_api: 'ad', api_route: '/ad' }], candidates: [{ id: 2 }] });
+    assert.deepEqual(state.add.map((item) => item.id), [2]);
+    assert.deepEqual(state.unavailable.map((item) => item.id), [3]);
+    assert.equal(state.status, 'change');
+    assert.equal(inspectInterfaces(wanted.slice(0, 1), { bound: [{ api_id: 1 }], candidates: [] }).status, 'same');
+    assert.equal(inspectInterfaces(wanted.slice(2), { bound: [], candidates: [] }).status, 'error');
+
+    let bound = [{ id: 'x', api_id: 1, api_api: 'ad', api_route: '/ad' }];
+    const added = [];
+    const { ctx } = makeCtx({
+        '/sdk/config/router/index': ({ params }) => { assert.equal(params.config_id, '10'); return page(bound); },
+        '/sdk/config/router/add/index': () => page(bound.some((row) => row.api_id === 2) ? [] : [{ id: 2 }]),
+        '/sdk/config/router/add': ({ data }) => {
+            added.push(data);
+            bound = [...bound, { id: 'y', api_id: 2, api_api: 'log', api_route: '/log' }];
+            return { code: 200 };
+        }
+    });
+    const group = { module: null, resources: [], interfaces: wanted.slice(0, 2) };
+    const planned = await planConfig(ctx, group, config);
+    assert.deepEqual(planned.map((op) => [op.status, op.message]), [['change', '新增 log']]);
+    const result = await executeConfig(ctx, group, config, planned);
+    assert.equal(result.status, 'success');
+    assert.deepEqual(added, [{ config_id: '10', api_id: [2] }]);
+});
+
+test('an expired login stops the pre-check and the remaining operations of a config', async () => {
+    const authError = Object.assign(new Error('401'), { auth: true });
+    const { ctx } = makeCtx({ '/system/module_config/detail': () => { throw authError; } });
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    await assert.rejects(planConfig(ctx, group, config), (error) => error.auth === true);
+
+    const replaced = [];
+    const core = { allRows: async () => [{ resource_id: 1, status: 'active' }], replace: async () => { replaced.push(1); return {}; } };
+    const second = makeCtx({ '/system/module_config/detail': () => { throw authError; } }, core);
+    const rule = { channel: 'resource', source: { id: 1 }, target: { id: 2 } };
+    const result = await executeConfig(second.ctx, { ...group, resources: [rule] }, config,
+        [{ kind: 'module', label: '模组字段', status: 'change' }, { kind: 'resource', label: '辅料', status: 'change' }]);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.details.length, 1);
+    assert.equal(replaced.length, 0);
+});
+
+function sdkAside() {
+    return [
+        { path: '/dashboard', title: '首页' },
+        { path: '/ssp', title: 'SSP', children: [{ path: '/ssp/media', title: '媒体' }] },
+        { path: '/sdk', title: 'SDK', children: [
+            { path: '/sdk/config', title: '配置管理', children: [{ path: '/sdk/config/overview', title: '配置总览' }, { path: '/sdk/config/resources', title: '资源' }] },
+            { path: '/sdk/integration/overview', title: '集成' }
+        ] }
+    ];
+}
+
+test('the entries are added once to the SDK menu section and removed when switched off', () => {
+    const aside = sdkAside();
+    assert.equal(findSdkMenu(aside).title, 'SDK');
+    const store = { state: { d2admin: { menu: { aside }, page: { pool: [{ name: 'dashboard' }] } } } };
+    assert.equal(ensureMenu(store), true);
+    assert.equal(ensureMenu(store), true);
+    const sdk = aside[2].children;
+    assert.deepEqual(sdk.slice(-2).map((item) => [item.path, item.title, item.enable, item.isEle, item.service, item[MENU_MARK]]),
+        PAGES.map((page) => [page.path, page.title, true, true, 'cms', true]));
+    assert.equal(sdk.length, 4);
+    ensurePool(store);
+    ensurePool(store);
+    assert.deepEqual(store.state.d2admin.page.pool.map((entry) => entry.name), ['dashboard', ...PAGES.map((page) => page.name)]);
+    removeMenu(store);
+    assert.equal(sdk.length, 2);
+
+    const noSdk = { state: { d2admin: { menu: { aside: [{ path: '/ssp', title: 'SSP', children: [{ path: '/ssp/a' }] }] } } } };
+    assert.equal(ensureMenu(noSdk), false);
+    const mixed = [{ title: '流量', children: [{ title: 'SDK', children: [{ path: '/sdk/a' }, { path: '/sdk/b' }] }, { path: '/ssp/c' }] }];
+    assert.equal(findSdkMenu(mixed).title, 'SDK');
+});
+
+const LAYOUT = { name: 'layout' };
+
+function fakeRouter() {
+    const names = new Map();
+    const router = {
+        options: { routes: [{ path: '/', component: LAYOUT, children: [] }, { path: '/*', name: '404' }] },
+        added: [], cmsAdded: [], replaced: [], beforeHooks: [],
+        currentRoute: { path: '/dashboard', name: 'dashboard', query: {}, hash: '', fullPath: '/dashboard' },
+        // vue-router 3: the matcher registers routes without navigating; router.addRoutes also re-resolves the URL.
+        matcher: {
+            addRoutes(routes) {
+                router.added.push(...routes);
+                routes.forEach((route) => (route.children || []).forEach((child) => names.set(child.name, child)));
+            }
+        },
+        addRoutes(routes) { router.cmsAdded.push(routes); },
+        resolve(location) {
+            const record = names.get(location.name);
+            return { route: { matched: record ? [{}, record] : [] } };
+        },
+        replace(location) { router.replaced.push(location); },
+        beforeEach(guard) { router.beforeHooks.push(guard); },
+        reset() { names.clear(); }
+    };
+    return router;
+}
+
+test('the pages are registered inside the CMS layout without re-resolving the current page', () => {
+    const router = fakeRouter();
+    const components = { groups: { name: 'g' }, network: { name: 'n' } };
+    assert.equal(ensureRoutes(router, components), true);
+    assert.equal(router.added.length, 1);
+    assert.equal(router.cmsAdded.length, 0, 'router.addRoutes would navigate, so only the matcher is used');
+    assert.equal(router.added[0].component, LAYOUT);
+    assert.deepEqual(router.added[0].children.map((child) => [child.path, child.name, child.component, child.meta.auth]),
+        PAGES.map((page) => [page.path, page.name, components[page.key], true]));
+    ensureRoutes(router, components);
+    assert.equal(router.added.length, 1, 'existing routes are not added twice');
+    router.reset();
+    ensureRoutes(router, components);
+    assert.equal(router.added.length, 2, 'routes are added again after the CMS rebuilds its matcher');
+});
+
+test('when the CMS rebuilds its routes the tool routes are added first, so a tool page never resolves to nothing', () => {
+    const router = fakeRouter();
+    const components = { groups: {}, network: {} };
+    let enabled = true;
+    patchAddRoutes(router, () => enabled, components);
+    patchAddRoutes(router, () => enabled, components);
+    const order = [];
+    const original = router.matcher.addRoutes;
+    router.matcher.addRoutes = (routes) => { order.push('tools'); original(routes); };
+    const cms = router.cmsAdded;
+    router.addRoutes([{ path: '/sdk' }]);
+    assert.deepEqual(order, ['tools']);
+    assert.deepEqual(cms, [[{ path: '/sdk' }]], 'the CMS routes are still added, once');
+    router.addRoutes([{ path: '/ssp' }]);
+    assert.deepEqual(order, ['tools'], 'nothing is added while the tool routes exist');
+    router.reset();
+    enabled = false;
+    router.addRoutes([{ path: '/x' }]);
+    assert.deepEqual(order, ['tools'], 'a disabled feature adds nothing');
+    assert.equal(cms.length, 3);
+});
+
+test('a path visit is redirected by name before the CMS guard can send it to login', () => {
+    const router = fakeRouter();
+    const components = { groups: { name: 'g' }, network: { name: 'n' } };
+    const cmsGuard = () => {};
+    router.beforeEach(cmsGuard);
+    let enabled = true;
+    installGuard(router, () => enabled, components);
+    assert.equal(router.beforeHooks.length, 2);
+    assert.equal(router.beforeHooks[1], cmsGuard, 'the tool guard runs first');
+    const [guard] = router.beforeHooks;
+    const visit = (to) => { let result; guard(to, {}, (value) => { result = value; }); return result; };
+    assert.deepEqual(visit({ path: PAGES[0].path, name: '404', query: { a: '1' }, hash: '' }),
+        { name: PAGES[0].name, query: { a: '1' }, hash: '', replace: true });
+    assert.equal(visit({ path: PAGES[0].path, name: PAGES[0].name }), undefined);
+    assert.equal(visit({ path: '/sdk/config/overview', name: 'x' }), undefined);
+    enabled = false;
+    assert.equal(visit({ path: PAGES[1].path, name: '404' }), undefined);
+});
+
+test('a reload on a tool page leaves the 404 page once the routes exist', () => {
+    const router = fakeRouter();
+    const components = { groups: {}, network: {} };
+    const attempts = new Map();
+    router.currentRoute = { path: PAGES[1].path, name: '404', query: {}, hash: '', fullPath: PAGES[1].path };
+    fixCurrentRoute(router, components, attempts);
+    assert.deepEqual(router.replaced, [{ name: PAGES[1].name, query: {}, hash: '' }]);
+    fixCurrentRoute(router, components, attempts);
+    fixCurrentRoute(router, components, attempts);
+    fixCurrentRoute(router, components, attempts);
+    assert.equal(router.replaced.length, 3, 'retries are limited');
+    router.currentRoute = { path: PAGES[1].path, name: PAGES[1].name, fullPath: PAGES[1].path };
+    fixCurrentRoute(router, components, new Map());
+    assert.equal(router.replaced.length, 3);
+});
+
+test('boot waits for the CMS app, then adds the menu, routes and tab entries, and removes them when disabled', () => {
+    const aside = sdkAside();
+    const subscribers = [];
+    const store = { state: { d2admin: { menu: { aside }, page: { pool: [] } } }, subscribe: (fn) => subscribers.push(fn) };
+    const router = fakeRouter();
+    const root = { $router: router, $store: store, constructor: { observable: (value) => value } };
     const appended = [];
-    let removedId = null;
-    const makeNode = (id) => {
-        const node = {
-            id: id || '',
-            isConnected: false,
-            style: { cssText: '' },
-            attachShadow: () => ({ set innerHTML(_) {} }),
-            remove() { removedId = this.id; this.isConnected = false; }
-        };
-        return node;
+    const listeners = [];
+    let mounted = false;
+    const win = {
+        localStorage: { getItem: () => null, setItem() {} },
+        addEventListener: (type) => listeners.push(type),
+        setTimeout, clearTimeout,
+        document: {
+            cookie: '',
+            getElementById: (elementId) => (elementId === 'app' && mounted ? { __vue__: { $root: root } } : appended.find((node) => node.id === elementId) || null),
+            createElement: () => ({}),
+            head: { appendChild: (node) => appended.push(node) }
+        }
     };
-    const doc = {
-        createElement: (tag) => makeNode(),
-        body: { appendChild: (n) => { n.isConnected = true; appended.push(n); } }
-    };
-    const win = { location: { hash: '#/other' }, document: doc, console };
-    let watchCb = null;
-    const runtime = { isEnabled: () => true, watch: (cb) => { watchCb = cb; } };
+    let enabled = true;
+    let tick;
+    boot(win, { isEnabled: () => enabled, getCmsVersion: () => '8.3.3', watch: (fn) => { tick = fn; } }, { allRows: async () => [] });
+    assert.equal(router.added.length, 0, 'nothing happens before the CMS mounts');
 
-    boot(win, runtime);
-    assert.equal(appended.filter((n) => n.id === 'apicmob-sdk-group-tools-entry').length, 0);
+    mounted = true;
+    tick();
+    assert.equal(router.added.length, 1);
+    assert.equal(router.beforeHooks.length, 1);
+    assert.equal(router.addRoutes[MENU_MARK], true, 'the CMS route rebuild is wrapped');
+    assert.equal(subscribers.length, 1);
+    assert.equal(aside[2].children.filter((item) => item[MENU_MARK]).length, 2);
+    assert.equal(store.state.d2admin.page.pool.length, 2);
+    assert.equal(appended.filter((node) => node.id === 'apicmob-sdk-group-tools-style').length, 1);
+    assert.deepEqual(listeners.sort(), ['beforeunload', 'storage']);
 
-    // simulate navigation to SDK page
-    win.location.hash = '#/sdk/config/overview';
-    watchCb();
-    const btn = appended.find((n) => n.id === 'apicmob-sdk-group-tools-entry');
-    assert.ok(btn, 'entry button should be appended on SDK page');
+    store.state.d2admin.menu.aside = sdkAside();
+    subscribers[0]({ type: 'd2admin/menu/asideSet' });
+    assert.equal(store.state.d2admin.menu.aside[2].children.filter((item) => item[MENU_MARK]).length, 2, 'a rebuilt menu gets the entries back');
 
-    // simulate navigation away
-    win.location.hash = '#/dsp/supply/manage';
-    watchCb();
-    assert.equal(removedId, 'apicmob-sdk-group-tools-entry');
+    tick();
+    assert.equal(router.beforeHooks.length, 1, 'the guard is installed once');
+    assert.equal(appended.length, 1, 'the style is added once');
+
+    enabled = false;
+    tick();
+    assert.equal(store.state.d2admin.menu.aside[2].children.some((item) => item[MENU_MARK]), false);
 });

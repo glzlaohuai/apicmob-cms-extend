@@ -11,9 +11,8 @@
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.4.0';
+    const VERSION = '1.5.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
-    const GROUP_TOOLS_PARAM = 'apicmob-sdk-group-tools';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
     const versionSources = new WeakMap();
@@ -29,7 +28,7 @@
         Object.freeze({ id: 'sdkResourceDau', name: '引用配置昨日包日活', location: 'SDK / 配置 / 资源 / 引用配置', icon: 'layers', defaultEnabled: false, settingOnly: true }),
         Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' }),
         Object.freeze({ id: 'dspDealBatch', name: 'DSP 广告位批量优选交易', location: 'DSP / 流量管理 / 广告位', icon: 'layers', host: 'cms-dsp.apicmob.com' }),
-        Object.freeze({ id: 'sdkGroupTools', name: 'SDK 功能组工具', location: 'SDK / 独立工具页（功能组批量设置、接口管理、联盟位置）', icon: 'layers' })
+        Object.freeze({ id: 'sdkGroupTools', name: 'SDK 功能组与联盟工具', location: 'SDK / 导航 / 功能组、联盟应用与位置', icon: 'layers' })
     ]);
     // Each CMS site keeps its own localStorage, so a feature belongs to exactly one host.
     const HOSTS = Object.freeze([...new Set(FEATURES.map(({ host = DEFAULT_HOST }) => host))]);
@@ -87,10 +86,6 @@
 
     function isSettingsPage(location) {
         return new URLSearchParams(location.search).get(SETTINGS_PARAM) === '1';
-    }
-
-    function isGroupToolsPage(location) {
-        return new URLSearchParams(location.search).get(GROUP_TOOLS_PARAM) === '1';
     }
 
     function createVersionSource(win) {
@@ -293,28 +288,6 @@
             return;
         }
 
-        if (isGroupToolsPage(win.location)) {
-            const hideCms = () => {
-                if (!document.documentElement) return;
-                const style = document.createElement('style');
-                style.textContent = 'html body { margin: 0 !important; padding: 0 !important; background: #f7f8fa !important; } body > :not(#apicmob-sdk-group-tools) { display: none !important; }';
-                document.documentElement.appendChild(style);
-            };
-            hideCms();
-            ready(() => {
-                hideCms();
-                const host = document.createElement('div');
-                host.id = 'apicmob-sdk-group-tools';
-                document.body.appendChild(host);
-                // The factory is in scope in the generated bundle; boot() cannot receive it,
-                // so the page mounts through the global factory instead.
-                if (typeof createSdkGroupTools === 'function') {
-                    createSdkGroupTools().mountPage(win, host, getCmsVersion);
-                }
-            });
-            return;
-        }
-
         let settings = readSettings(win);
         const started = new Set();
         const watchers = new Set();
@@ -375,5 +348,5 @@
         });
     }
 
-    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, GROUP_TOOLS_PARAM, FEATURES, HOSTS, featuresFor, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, isGroupToolsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
+    return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, HOSTS, featuresFor, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
 });

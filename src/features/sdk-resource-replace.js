@@ -205,9 +205,10 @@
         return { base, params, before, source, bindings, checkCandidate };
     }
 
-    async function replace(request, channelKey, configId, displayed, selected, canSubmit, onStage, guard = async () => {}) {
+    // A batch caller may pass the resource directory it already read instead of reading it for every config.
+    async function replace(request, channelKey, configId, displayed, selected, canSubmit, onStage, guard = async () => {}, catalog) {
         const { base, params, before, source, bindings, checkCandidate } =
-            await prepareReplacement(request, channelKey, configId, displayed, selected);
+            await prepareReplacement(request, channelKey, configId, displayed, selected, catalog);
         await guard();
         if (!sameBindings(before, await bindings()) || !canSubmit()) throw new Error('配置或页面已变化，未执行替换。');
 

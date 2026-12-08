@@ -20,8 +20,7 @@
     const STYLE_ID = 'apicmob-sdk-group-tools-style';
     const PARENT_PATH = '/apicmob-cms-extensions';
     const PAGES = Object.freeze([
-        Object.freeze({ key: 'groups', name: 'apicmob-sdk-feature-groups', path: '/sdk/apicmob-feature-groups', title: '功能组', icon: 'el-icon-s-operation' }),
-        Object.freeze({ key: 'network', name: 'apicmob-sdk-network-setup', path: '/sdk/apicmob-network-setup', title: '联盟应用与位置', icon: 'el-icon-connection' })
+        Object.freeze({ key: 'groups', name: 'apicmob-sdk-feature-groups', path: '/sdk/apicmob-feature-groups', title: '功能组', icon: 'el-icon-s-operation' })
     ]);
     const CHANNELS = Object.freeze([
         Object.freeze({ key: 'resource', label: '辅料' }),
@@ -372,6 +371,38 @@
         return `fg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     }
 
+    // A 辅料 rule stores the resource key (标识 + 附加信息) and the version to add when the config lacks it.
+    // Older groups stored a source → target replacement; their resource key is read from the source.
+    function normalizeResourceRule(raw) {
+        if (!raw || !CHANNELS.some(({ key }) => key === raw.channel)) return null;
+        const source = raw.source && typeof raw.source === 'object' ? raw.source : null;
+        const target = raw.target && typeof raw.target === 'object' ? raw.target : null;
+        const resource = text(raw.resource || (source && source.resource));
+        const remark = raw.remark != null ? String(raw.remark) : source && source.remark != null ? String(source.remark) : '';
+        const targetId = id(raw.targetId || (target && target.id));
+        if (!resource || !targetId) return null;
+        return { channel: raw.channel, resource, remark, targetId, target: target ? { ...target } : null };
+    }
+
+    function normalizeNetworkConfig(raw) {
+        if (!raw || typeof raw !== 'object' || !id(raw.networkId)) return null;
+        const placements = (Array.isArray(raw.placements) ? raw.placements : [])
+            .filter((item) => item && text(item.nameTemplate) && text(item.placementIdTemplate))
+            .map((item) => ({
+                key: text(item.key) || newGroupId(),
+                nameTemplate: text(item.nameTemplate),
+                namePrefix: item.namePrefix !== false,
+                placementIdTemplate: text(item.placementIdTemplate),
+                placementIdPrefix: Boolean(item.placementIdPrefix),
+                separator: text(item.separator) || '-',
+                typeId: id(item.typeId),
+                typeName: text(item.typeName),
+                width: Number(item.width) || 0,
+                height: Number(item.height) || 0
+            }));
+        return { networkId: id(raw.networkId), networkName: text(raw.networkName), placements };
+    }
+
     function normalizeGroup(raw) {
         if (!raw || typeof raw !== 'object' || !text(raw.id) || !text(raw.name)) return null;
         const module = raw.module && text(raw.module.templateId) && Array.isArray(raw.module.fields) ? {
@@ -384,16 +415,14 @@
                     value: field.value == null ? '' : String(field.value)
                 }))
         } : null;
-        const resources = (Array.isArray(raw.resources) ? raw.resources : [])
-            .filter((rule) => rule && CHANNELS.some(({ key }) => key === rule.channel) && rule.source && rule.target
-                && id(rule.source.id) && id(rule.target.id))
-            .map((rule) => ({ channel: rule.channel, source: { ...rule.source }, target: { ...rule.target } }));
+        const resources = (Array.isArray(raw.resources) ? raw.resources : []).map(normalizeResourceRule).filter(Boolean);
         const interfaces = (Array.isArray(raw.interfaces) ? raw.interfaces : []).filter((item) => item && id(item.id))
             .map((item) => ({ id: item.id, api: text(item.api), route: text(item.route), name: text(item.name),
                 domain_group: text(item.domain_group), timeout: item.timeout ?? '' }));
         return {
             id: text(raw.id), name: text(raw.name), remark: text(raw.remark),
             module: module && module.fields.length ? module : null, resources, interfaces,
+            networkConfig: normalizeNetworkConfig(raw.networkConfig),
             createdAt: Number(raw.createdAt) || 0, updatedAt: Number(raw.updatedAt) || 0
         };
     }
@@ -424,9 +453,13 @@
         }
         group.resources.forEach((rule) => items.push({
             key: rule.channel, type: 'success',
-            text: `${channelLabel(rule.channel)}：${rule.source.resource} ${versionText(rule.source.resource_ver)} → ${versionText(rule.target.resource_ver)}`
+            text: `${channelLabel(rule.channel)}：${rule.resource}${rule.remark ? `（${rule.remark}）` : ''} · ${versionText(rule.target && rule.target.resource_ver)}`
         }));
         if (group.interfaces.length) items.push({ key: 'interfaces', type: 'warning', text: `接口 ${group.interfaces.length} 个` });
+        if (group.networkConfig) {
+            items.push({ key: 'network', type: '',
+                text: `集成位置 ${group.networkConfig.placements.length} 个模板（${group.networkConfig.networkName || group.networkConfig.networkId}）` });
+        }
         return items;
     }
 
@@ -449,19 +482,24 @@
         return detail;
     }
 
+    // A config whose module already has the fields reuses that module; otherwise the module is rebuilt from the
+    // group's template. The pre-check reports a rebuild so it is never a surprise in execution.
     async function planModule(ctx, module, config) {
         const base = { kind: 'module', label: '模组字段' };
-        if (!config.moduleId) return { ...base, status: 'skip', message: '未绑定模组' };
+        if (!config.moduleId) return { ...base, status: 'skip', message: '未绑定模组', needsRebuild: false };
         const detail = await readModuleDetail(ctx, config);
-        if (id(detail.module_config_template_id) !== id(module.templateId)) {
-            return { ...base, status: 'skip', message: `模板不同：${ctx.templateName(detail.module_config_template_id)}` };
-        }
+        const templateId = id(detail.module_config_template_id);
         const result = applyFieldChanges(detail.field_list, module.fields);
-        if (result.blocked.length) {
-            return { ...base, status: 'error', message: result.blocked.map(describeReport).join('；'), report: result.report };
+        const templateMismatch = templateId !== id(module.templateId);
+        if (templateMismatch || result.blocked.length) {
+            const reason = templateMismatch
+                ? `当前模板：${ctx.templateName(templateId)}`
+                : `${result.blocked.length} 个字段缺失或类型不一致`;
+            return { ...base, status: 'change', needsRebuild: true, report: result.report,
+                message: `将重建模组为「${ctx.templateName(module.templateId)}」（${reason}）` };
         }
-        return { ...base, status: result.count ? 'change' : 'same',
-            message: result.count ? `${result.count} 处将修改` : '字段已是目标值', report: result.report };
+        return { ...base, status: result.count ? 'change' : 'same', needsRebuild: false, report: result.report,
+            message: result.count ? `${result.count} 处将修改` : '字段已是目标值' };
     }
 
     function writtenFailure(message, cause) {
@@ -472,40 +510,101 @@
     }
 
     // Reads the module again right before writing, so only the selected fields change, then reads it back.
+    // When the module has to be rebuilt, the old values are migrated into the new template first.
     async function executeModule(ctx, module, config) {
         const detail = await readModuleDetail(ctx, config);
-        if (id(detail.module_config_template_id) !== id(module.templateId)) throw new Error('模组模板已变化，未修改');
-        const result = applyFieldChanges(detail.field_list, module.fields);
-        if (result.blocked.length) throw new Error(result.blocked.map(describeReport).join('；'));
-        if (!result.count) return { status: 'same', message: '字段已是目标值' };
-        await ctx.request('cms', '/system/module_config/update', { data: {
-            id: config.moduleId, name: detail.name == null ? config.moduleName : detail.name,
-            field_list: toSaveShape(result.fieldList), link_id: config.id
-        } });
-        let after;
+        const templateId = id(detail.module_config_template_id);
+        const fieldList = detail.field_list;
+        const moduleName = text(detail.name) || config.moduleName || '';
+        const result = applyFieldChanges(fieldList, module.fields);
+        const templateMismatch = templateId !== id(module.templateId);
+        if (!templateMismatch && !result.blocked.length) {
+            if (!result.count) return { status: 'same', message: '字段已是目标值' };
+            await ctx.request('cms', '/system/module_config/update', { data: {
+                id: config.moduleId, name: detail.name == null ? config.moduleName : detail.name,
+                field_list: toSaveShape(result.fieldList), link_id: config.id
+            } });
+            let after;
+            try {
+                after = await readModuleDetail(ctx, config);
+            } catch (error) {
+                throw writtenFailure(`已提交修改，但回读核对失败（${error.message}），请到配置中核对`, error);
+            }
+            const check = applyFieldChanges(after.field_list, module.fields);
+            if (check.count || check.blocked.length) {
+                throw writtenFailure(`已提交修改，但回读后仍有 ${check.count || check.blocked.length} 处与目标值不一致，请到配置中核对`);
+            }
+            return { status: 'success', message: `已修改 ${result.count} 处` };
+        }
+
+        let unbound = false;
+        let newModuleId = '';
         try {
-            after = await readModuleDetail(ctx, config);
+            const configBody = await ctx.readConfigDetail(config.id);
+            const configDetail = configBody && configBody.result;
+            if (!configDetail || id(configDetail.module_config_id) !== id(config.moduleId)) {
+                throw new Error('模组关联已变化，请刷新后重试');
+            }
+
+            // CMS has no "change template": the old module is unbound and recreated from the group template.
+            await ctx.sdk('/sdk/config/module_config/delete', { data: { id: config.id } });
+            unbound = true;
+            await ctx.sdk('/sdk/config/module_config/add', { data: {
+                id: config.id, module_config_template_id: module.templateId, name: moduleName, copy_id: ''
+            } });
+
+            const newConfigBody = await ctx.readConfigDetail(config.id);
+            const newConfigDetail = newConfigBody && newConfigBody.result;
+            newModuleId = id(newConfigDetail && newConfigDetail.module_config_id);
+            if (!newModuleId || newModuleId === id(config.moduleId)) {
+                throw new Error('新模组已创建，但未找到新模组 ID，请刷新核对');
+            }
+
+            const newDetailBody = await ctx.request('cms', '/system/module_config/detail', { params: { id: newModuleId } });
+            const newDetail = newDetailBody && newDetailBody.result;
+            if (!newDetail || !Array.isArray(newDetail.field_list)) throw new Error('新模组详情返回格式异常');
+            const migration = ctx.migrateValues(fieldList, newDetail.field_list) || {};
+            const dropped = Array.isArray(migration.removed) ? migration.removed.length : 0;
+            const typeChanged = Array.isArray(migration.typeChanged) ? migration.typeChanged.length : 0;
+
+            const applied = applyFieldChanges(newDetail.field_list, module.fields);
+            if (applied.blocked.length) {
+                throw new Error('新模板中缺少功能组字段：' + applied.blocked.map(describeReport).join('；') + '，未保存');
+            }
+            await ctx.request('cms', '/system/module_config/update', { data: {
+                id: newModuleId, name: moduleName, field_list: toSaveShape(applied.fieldList), link_id: config.id
+            } });
+
+            const verifyBody = await ctx.request('cms', '/system/module_config/detail', { params: { id: newModuleId } });
+            const verifyList = verifyBody && verifyBody.result && Array.isArray(verifyBody.result.field_list)
+                ? verifyBody.result.field_list : [];
+            const verifyResult = applyFieldChanges(verifyList, module.fields);
+            if (verifyResult.count || verifyResult.blocked.length) {
+                throw writtenFailure(`模组已重建并保存，但回读后仍有 ${verifyResult.count || verifyResult.blocked.length} 处与目标值不一致，请到配置中核对`);
+            }
+            const lost = dropped || typeChanged ? `，丢弃 ${dropped} 个字段、${typeChanged} 个类型不一致字段` : '';
+            return { status: 'success', message: `已按新模板重建模组并迁移原值${lost}` };
         } catch (error) {
-            throw writtenFailure(`已提交修改，但回读核对失败（${error.message}），请到配置中核对`, error);
+            const state = unbound
+                ? (newModuleId ? '旧模组已解绑，新模组已创建' : '旧模组已解绑，新模组尚未确认创建')
+                : '模组未改动';
+            const failure = new Error(`${error.message}（${state}），请到配置中核对，未自动重试或回滚`);
+            failure.written = Boolean(error.written || unbound);
+            failure.writeStarted = failure.written;
+            if (error.auth) failure.auth = true;
+            throw failure;
         }
-        const check = applyFieldChanges(after.field_list, module.fields);
-        if (check.count || check.blocked.length) {
-            throw writtenFailure(`已提交修改，但回读后仍有 ${check.count || check.blocked.length} 处与目标值不一致，请到配置中核对`);
-        }
-        return { status: 'success', message: `已修改 ${result.count} 处` };
     }
 
+    // 辅料 is configured, not replaced: a config that already binds this 标识 + 附加信息 keeps its binding.
     function inspectBindings(rule, bindings) {
-        const source = bindings.find((row) => id(row.resource_id) === id(rule.source.id));
-        const target = bindings.find((row) => id(row.resource_id) === id(rule.target.id));
-        if (source && target) return { status: 'error', message: '源辅料和目标辅料同时存在，请手动处理' };
-        if (!source) {
-            return target ? { status: 'same', message: `已是${versionText(rule.target.resource_ver)}` }
-                : { status: 'skip', message: '未引用源辅料' };
-        }
-        if (source.status !== 'active') return { status: 'skip', message: '源辅料绑定已暂停' };
-        return { status: 'change', binding: source,
-            message: `${versionText(source.resource_resource_ver)} → ${versionText(rule.target.resource_ver)}` };
+        const matches = (Array.isArray(bindings) ? bindings : []).filter((row) => row
+            && row.resource_resource === rule.resource
+            && String(row.resource_remark ?? '') === String(rule.remark ?? ''));
+        if (matches.some((row) => row.status === 'active')) return { status: 'same', message: '已有该辅料，保留原配置' };
+        if (!id(rule.targetId)) return { status: 'error', message: '功能组没有配置目标辅料版本' };
+        const label = text(rule.target && rule.target.resource_ver) || rule.targetId;
+        return { status: 'change', message: `将添加辅料（${label}）` };
     }
 
     function readBindings(ctx, channel, config) {
@@ -517,14 +616,31 @@
         return { kind: rule.channel, label: channelLabel(rule.channel), status: state.status, message: state.message };
     }
 
-    // The replacement itself is the verified SDK 辅料替换 flow (delete → duplicate check → add → restore weight).
-    async function executeResource(ctx, rule, config, catalog) {
-        const state = inspectBindings(rule, await readBindings(ctx, rule.channel, config));
-        if (state.status === 'error') throw new Error(state.message);
-        if (state.status !== 'change') return { status: state.status === 'same' ? 'same' : 'skip', message: state.message };
-        const added = await ctx.core.replace(ctx.sdk, rule.channel, config.id, state.binding, rule.target,
-            () => !ctx.authFailed(), () => {}, undefined, catalog);
-        return { status: 'success', message: `已替换为${versionText(added && added.resource_resource_ver)}` };
+    // Adds the configured version only when the binding is absent; a duplicate (灰度) result stops the add.
+    async function executeResource(ctx, rule, config) {
+        const base = '/sdk/config/' + rule.channel;
+        const getBindings = () => readBindings(ctx, rule.channel, config);
+        const state = inspectBindings(rule, await getBindings());
+        if (state.status === 'same') return { status: 'same', message: state.message };
+        if (state.status !== 'change') throw new Error(state.message);
+
+        const duplication = await ctx.sdk(base + '/add/duplication', { data: { config_id: config.id, resource_id: [rule.targetId] } });
+        const result = duplication && duplication.result;
+        const duplicates = Array.isArray(result) ? result : result && Array.isArray(result.list) ? result.list : null;
+        if (!duplicates) throw new Error('重复校验返回格式异常，已停止新增');
+        if (duplicates.length) throw new Error('该辅料已有重复绑定（灰度），未自动添加，请到配置中核对');
+
+        await ctx.sdk(base + '/add', { data: { config_id: config.id, resource_id: [rule.targetId] } });
+        let after;
+        try {
+            after = await getBindings();
+        } catch (error) {
+            throw writtenFailure(`已提交新增，但回读核对失败（${error.message}），请到配置中核对`, error);
+        }
+        const added = after.find((row) => id(row.resource_id) === id(rule.targetId) && row.status === 'active');
+        if (!added) throw writtenFailure('已提交新增，但回读没有找到该辅料，请到配置中核对');
+        const label = text(rule.target && rule.target.resource_ver) || rule.targetId;
+        return { status: 'success', message: `已添加辅料（${label}）` };
     }
 
     const interfaceKey = (api, route) => `${text(api)}\u0000${text(route)}`;
@@ -578,6 +694,177 @@
         return { status: state.unavailable.length ? 'partial' : 'success', message: `已新增 ${state.add.length} 个接口${skipped}` };
     }
 
+    // ── 集成位置: network app → network placement → integration default channel ──
+
+    function networkLabelOf(item) {
+        const name = text(item && item.name);
+        const code = text(item && item.network);
+        if (name && code && name !== code) return `${name}（${code}）`;
+        return name || code || `联盟 ${id(item && item.id)}`;
+    }
+
+    // The app-name prefix is resolved per applied app; 名称 and 广告位ID each have their own switch.
+    function networkNames(networkConfig, appName) {
+        return networkConfig.placements.map((tpl) => ({
+            tpl,
+            name: (tpl.namePrefix ? appName + tpl.separator : '') + tpl.nameTemplate,
+            placementId: (tpl.placementIdPrefix ? appName + tpl.separator : '') + tpl.placementIdTemplate
+        }));
+    }
+
+    // Reads what executing this config would find: its supply app, network app, placements and integration.
+    async function readNetworkState(ctx, networkConfig, config) {
+        if (!id(networkConfig.networkId)) throw new Error('功能组没有选择联盟');
+        const apps = listOf(await ctx.request('sdk', '/sdk/supply/app/all'));
+        const supplyApp = apps.find((item) => id(item.id) === id(config.appId)) || null;
+        if (!supplyApp) throw new Error('未找到配置所属的 SDK 应用');
+        if (!text(supplyApp.os) || !text(supplyApp.bundle_id)) {
+            return { supplyApp, skip: '应用缺少系统或包名，无法配置联盟应用' };
+        }
+        const appName = text(supplyApp.name) || config.appName || `应用 ${config.appId}`;
+        const networkApps = listOf(await ctx.request('sdk', '/sdk/network/app/all', { params: { network_id: networkConfig.networkId } }));
+        const networkApp = networkApps.find((item) => id(item.supply_app_id) === id(config.appId)) || null;
+        const existing = networkApp
+            ? await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
+                { network_id: networkConfig.networkId, network_app_id: networkApp.id, keyword: '' })
+            : [];
+        const configBody = await ctx.readConfigDetail(config.id);
+        const supplyPlacementId = id(configBody && configBody.result && configBody.result.supply_placement_id);
+        let integration = null;
+        if (supplyPlacementId) {
+            const integrations = listOf(await ctx.request('sdk', '/sdk/integration/index',
+                { params: { supply_app_id: id(config.appId), supply_placement_id: supplyPlacementId } }));
+            if (integrations.length === 1) integration = integrations[0];
+        }
+        const placements = networkNames(networkConfig, appName).map(({ tpl, name, placementId }) => ({
+            tpl, name, placementId,
+            existing: existing.find((row) => text(row.placement_id) === placementId) || null
+        }));
+        return { supplyApp, appName, networkApp, placements, supplyPlacementId, integration };
+    }
+
+    async function readDefaultChannel(ctx, integration) {
+        const body = await ctx.request('sdk', '/sdk/integration/detail/list', { params: { id: id(integration.id) } });
+        if (!Array.isArray(body && body.result)) throw new Error('集成渠道列表格式异常');
+        return body.result.find((item) => !item.cohort_id) || null;
+    }
+
+    const boundNetworkIds = (channel) => new Set(channel && Array.isArray(channel.cohort_placement_list)
+        ? channel.cohort_placement_list.map((item) => id(item.network_placement_id)) : []);
+
+    async function planNetworkConfig(ctx, networkConfig, config) {
+        const base = { kind: 'network', label: '集成位置' };
+        if (!networkConfig || !networkConfig.placements.length) return { ...base, status: 'skip', message: '没有位置模板' };
+        const state = await readNetworkState(ctx, networkConfig, config);
+        if (state.skip) return { ...base, status: 'skip', message: state.skip };
+        const missing = state.placements.filter((item) => !item.existing);
+        if (!state.integration) {
+            const parts = [state.networkApp ? '' : '创建联盟应用', missing.length ? `创建 ${missing.length} 个联盟位置` : ''].filter(Boolean);
+            if (!parts.length) return { ...base, status: 'skip', message: '未找到对应集成，联盟应用和位置已存在' };
+            return { ...base, status: 'change', message: '将' + parts.join('、') + '；未找到对应集成，不执行绑定' };
+        }
+        const channel = await readDefaultChannel(ctx, state.integration);
+        if (!channel) return { ...base, status: 'error', message: '集成没有默认渠道，无法绑定联盟位置' };
+        const bound = boundNetworkIds(channel);
+        const unboundExisting = state.placements.filter((item) => item.existing && !bound.has(id(item.existing.id))).length;
+        const bindCount = missing.length + unboundExisting;
+        const parts = [state.networkApp ? '' : '创建联盟应用', missing.length ? `创建 ${missing.length} 个联盟位置` : '',
+            bindCount ? `把 ${bindCount} 个联盟位置加入集成默认渠道` : ''].filter(Boolean);
+        if (!parts.length) return { ...base, status: 'same', message: '联盟应用、联盟位置和集成都已就绪' };
+        return { ...base, status: 'change', message: '将' + parts.join('、') };
+    }
+
+    async function executeNetworkConfig(ctx, networkConfig, config) {
+        const state = await readNetworkState(ctx, networkConfig, config);
+        if (state.skip) return { status: 'skip', message: state.skip };
+        let networkApp = state.networkApp;
+        let appCreated = false;
+        if (!networkApp) {
+            await ctx.request('sdk', '/sdk/network/app/add', { data: {
+                network_id: networkConfig.networkId, publisher_app_id: '', name: state.appName,
+                os: text(state.supplyApp.os), bundle_id: text(state.supplyApp.bundle_id),
+                app_id: '', app_key: '', supply_app_id: id(config.appId)
+            } });
+            appCreated = true;
+            const afterApps = listOf(await ctx.request('sdk', '/sdk/network/app/all', { params: { network_id: networkConfig.networkId } }));
+            networkApp = afterApps.find((item) => id(item.supply_app_id) === id(config.appId)) || null;
+            if (!networkApp) throw writtenFailure('已提交创建联盟应用，但回读未找到，请刷新核对');
+        }
+
+        let channel = null;
+        if (state.integration) {
+            channel = await readDefaultChannel(ctx, state.integration);
+            if (!channel) throw new Error('集成没有默认渠道，无法绑定联盟位置');
+        }
+
+        const results = [];
+        for (const item of state.placements) {
+            const label = item.placementId;
+            let created = false;
+            try {
+                let placement = item.existing;
+                if (!placement) {
+                    const before = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
+                        { network_id: networkConfig.networkId, network_app_id: networkApp.id, keyword: '' });
+                    placement = before.find((row) => text(row.placement_id) === item.placementId) || null;
+                }
+                if (!placement) {
+                    await ctx.request('sdk', '/sdk/network/placement/add', { data: {
+                        placement_id: item.placementId, network_id: networkConfig.networkId, network_app_id: networkApp.id,
+                        name: item.name, type: '', placement_type_id: item.tpl.typeId,
+                        width: Number(item.tpl.width) || 0, height: Number(item.tpl.height) || 0
+                    } });
+                    created = true;
+                    const after = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
+                        { network_id: networkConfig.networkId, network_app_id: networkApp.id, keyword: '' });
+                    placement = after.find((row) => text(row.placement_id) === item.placementId) || null;
+                    if (!placement) throw writtenFailure(`已提交创建联盟位置 ${label}，但回读未找到，请刷新核对`);
+                }
+                if (!state.integration || !channel) {
+                    results.push({ label, status: created ? 'partial' : 'skip',
+                        message: created ? '已创建联盟位置；未找到对应集成，未绑定' : '未找到对应集成，未绑定' });
+                    continue;
+                }
+                const bound = boundNetworkIds(channel);
+                if (bound.has(id(placement.id))) {
+                    results.push({ label, status: 'same', message: '已在集成默认渠道中' });
+                    continue;
+                }
+                const candidates = await readAll(ctx.request, 'sdk', '/sdk/integration/placement/add/index', {
+                    integration_id: id(state.integration.id), integration_channel_id: id(channel.id),
+                    supply_app_id: id(config.appId)
+                });
+                const candidate = candidates.find((row) => id(row.id) === id(placement.id));
+                if (!candidate) throw new Error(`联盟位置 ${label} 不在集成候选列表中`);
+                const adapters = Array.isArray(candidate.integration)
+                    ? candidate.integration.filter((value) => typeof value === 'string' && value) : [];
+                const adapter = adapters.includes('c2s') ? 'c2s' : adapters.length === 1 ? adapters[0] : '';
+                if (!adapter) throw new Error(`联盟位置 ${label} 没有可唯一选择的集成方式`);
+                await ctx.request('sdk', '/sdk/integration/placement/add', { data: {
+                    integration_id: id(state.integration.id), integration_channel_id: id(channel.id),
+                    network_placement_list: [{ network_placement_id: id(placement.id), integration: adapter }]
+                } });
+                const verify = await ctx.request('sdk', '/sdk/integration/detail/list', { params: { id: id(state.integration.id) } });
+                const verifyChannel = Array.isArray(verify && verify.result)
+                    ? verify.result.find((row) => id(row.id) === id(channel.id)) : null;
+                if (!boundNetworkIds(verifyChannel).has(id(placement.id))) {
+                    throw writtenFailure(`已提交绑定 ${label}，但回读未确认，请刷新核对`);
+                }
+                results.push({ label, status: 'success', message: '已绑定到集成默认渠道' });
+            } catch (error) {
+                if (error.auth) throw error;
+                results.push({ label, status: 'failed', message: error.message });
+            }
+        }
+
+        const failed = results.filter((item) => item.status === 'failed').length;
+        const done = results.filter((item) => item.status === 'success').length;
+        const partial = results.filter((item) => item.status === 'partial').length;
+        const status = failed ? (done || partial ? 'partial' : 'failed') : partial ? 'partial' : done ? 'success' : 'same';
+        const message = results.map((item) => `${item.label}：${item.message}`).join('；');
+        return { status, message: (appCreated ? '已创建联盟应用；' : '') + message };
+    }
+
     async function planConfig(ctx, group, config) {
         const ops = [];
         async function plan(kind, label, task) {
@@ -593,6 +880,7 @@
             await plan(rule.channel, channelLabel(rule.channel), () => planResource(ctx, rule, config));
         }
         if (group.interfaces.length) await plan('interfaces', '接口', () => planInterfaces(ctx, group.interfaces, config));
+        if (group.networkConfig) await plan('network', '集成位置', () => planNetworkConfig(ctx, group.networkConfig, config));
         return ops;
     }
 
@@ -600,7 +888,7 @@
 
     // Runs only what the pre-check marked as a change. Each operation reads the config again first;
     // a failure is recorded and the next operation still runs, except when the login has expired.
-    async function executeConfig(ctx, group, config, planned, catalog) {
+    async function executeConfig(ctx, group, config, planned) {
         const details = [];
         for (const op of planned) {
             if (op.status !== 'change') continue;
@@ -609,7 +897,8 @@
                 let outcome;
                 if (op.kind === 'module') outcome = await executeModule(ctx, group.module, config);
                 else if (op.kind === 'interfaces') outcome = await executeInterfaces(ctx, group.interfaces, config);
-                else outcome = await executeResource(ctx, group.resources.find((rule) => rule.channel === op.kind), config, catalog);
+                else if (op.kind === 'network') outcome = await executeNetworkConfig(ctx, group.networkConfig, config);
+                else outcome = await executeResource(ctx, group.resources.find((rule) => rule.channel === op.kind), config);
                 details.push({ kind: op.kind, label: op.label, ...outcome });
             } catch (error) {
                 details.push({ kind: op.kind, label: op.label, status: 'failed', message: error.message,
@@ -867,6 +1156,10 @@
         .apicmob-gt-block__head .el-button { margin-left: auto; }
         .apicmob-gt-size { display: flex; align-items: center; gap: 4px; }
         .apicmob-gt-size .el-input-number { width: 96px; }
+        .apicmob-gt-placements { margin-bottom: 4px; }
+        .apicmob-gt-placement-cell { display: flex; align-items: center; gap: 8px; }
+        .apicmob-gt-placement-cell .el-switch { flex: none; }
+        .apicmob-gt-placement-cell .el-input { flex: 1; min-width: 0; }
     `;
 
     const GROUPS_TEMPLATE = `
@@ -875,7 +1168,7 @@
     <div class="apicmob-gt-head">
       <div>
         <div class="apicmob-gt-head__title">功能组</div>
-        <div class="apicmob-gt-head__desc">把要统一的模组字段、辅料替换和接口保存为功能组；应用时再选择媒体、应用和活跃配置，先预检、再执行。</div>
+        <div class="apicmob-gt-head__desc">把要统一的模组字段、辅料、接口和集成位置保存为功能组；应用时再选择媒体、应用和活跃配置，先预检、再执行。</div>
       </div>
       <el-button type="primary" size="small" icon="el-icon-plus" @click="openEditor()">新建功能组</el-button>
     </div>
@@ -930,7 +1223,7 @@
         <header class="apicmob-gt-section__head">
           <el-switch v-model="editor.form.moduleEnabled" @change="onModuleToggle" />
           <span class="apicmob-gt-section__title">模组字段</span>
-          <span class="apicmob-gt-section__hint">选择模板，勾选字段并填写目标值；应用时只修改绑定了该模板模组的配置。勾选分组会选中其下全部字段。</span>
+          <span class="apicmob-gt-section__hint">选择模板，勾选字段并填写目标值；应用时字段已存在则写入值，缺字段或模板不同会解绑旧模组、按本模板重建并迁移原值。勾选分组会选中其下全部字段。</span>
         </header>
         <div v-if="editor.form.moduleEnabled" class="apicmob-gt-section__body">
           <el-select v-model="editor.form.templateId" filterable placeholder="选择模组模板" size="small" :loading="editor.templatesLoading" class="apicmob-gt-template" @change="onTemplateChange">
@@ -991,22 +1284,18 @@
 
       <section class="apicmob-gt-section" :class="{ 'is-open': anyResource }">
         <header class="apicmob-gt-section__head">
-          <span class="apicmob-gt-section__title">辅料替换</span>
-          <span class="apicmob-gt-section__hint">可选。把配置中引用的某个辅料换成同一标识的其他版本，保留原权重；没有引用源辅料的配置会跳过。</span>
+          <span class="apicmob-gt-section__title">辅料</span>
+          <span class="apicmob-gt-section__hint">可选。配置中已有相同资源标识和附加信息的辅料时保留原配置；没有时才添加所选版本。</span>
         </header>
         <div class="apicmob-gt-section__body">
           <div v-for="rule in editor.form.resources" :key="rule.channel" class="apicmob-gt-rule">
             <el-switch v-model="rule.enabled" @change="onResourceToggle(rule)" />
             <span class="apicmob-gt-rule__label">{{ rule.label }}</span>
             <template v-if="rule.enabled">
-              <el-select v-model="rule.sourceId" size="small" filterable remote :remote-method="query => searchDirectory(rule, query)" :loading="editor.directoryLoading" placeholder="源辅料：搜索标识、版本或备注" style="width: 340px" @focus="searchDirectory(rule, '')" @change="onSourcePick(rule)">
-                <el-option v-for="item in rule.sourceOptions" :key="item.id" :label="resourceLabel(item)" :value="String(item.id)">
-                  <div class="apicmob-gt-option"><span>{{ item.resource }}</span><span class="apicmob-gt-option__sub">{{ versionLabel(item.resource_ver) }} · {{ item.description || '无备注' }}</span></div>
-                </el-option>
-              </el-select>
-              <i class="el-icon-right apicmob-gt-rule__arrow"></i>
-              <el-select v-model="rule.targetId" size="small" placeholder="目标版本" :disabled="!rule.source" no-data-text="没有同标识的其他可用版本" style="width: 300px" @change="onTargetPick(rule)">
-                <el-option v-for="item in targetsOf(rule)" :key="item.id" :label="resourceLabel(item)" :value="String(item.id)">
+              <el-input v-model="rule.resource" size="small" clearable placeholder="资源标识" style="width: 180px" @change="onResourceKeyChange(rule)" />
+              <el-input v-model="rule.remark" size="small" clearable placeholder="附加信息，可空" style="width: 150px" @change="onResourceKeyChange(rule)" />
+              <el-select v-model="rule.targetId" size="small" filterable placeholder="目标版本" :loading="editor.directoryLoading" style="width: 280px" @focus="loadResourceOptions(rule)" @change="onTargetPick(rule)">
+                <el-option v-for="item in rule.options" :key="item.id" :label="resourceLabel(item)" :value="String(item.id)">
                   <div class="apicmob-gt-option"><span>{{ versionLabel(item.resource_ver) }}</span><span class="apicmob-gt-option__sub">{{ item.description || '无备注' }}</span></div>
                 </el-option>
               </el-select>
@@ -1034,6 +1323,62 @@
             </el-table-column>
           </el-table>
           <div v-else class="apicmob-gt-sub">尚未选择接口，点击右上角“选择接口”。</div>
+        </div>
+      </section>
+
+      <section class="apicmob-gt-section" :class="{ 'is-open': editor.form.networkConfigEnabled }">
+        <header class="apicmob-gt-section__head">
+          <el-switch v-model="editor.form.networkConfigEnabled" @change="onNetworkConfigToggle" />
+          <span class="apicmob-gt-section__title">集成位置</span>
+          <span class="apicmob-gt-section__hint">应用时为每个配置所属应用确保联盟应用和联盟位置存在，再把联盟位置加入集成默认渠道。名称和广告位ID可分别加应用名前缀。</span>
+        </header>
+        <div v-if="editor.form.networkConfigEnabled" class="apicmob-gt-section__body">
+          <el-select v-model="editor.form.networkConfig.networkId" filterable placeholder="选择联盟" size="small" :loading="editor.networksForEditorLoading" class="apicmob-gt-template" @change="onNetworkConfigChange">
+            <el-option v-for="item in editor.networksForEditor" :key="item.id" :label="networkLabel(item)" :value="String(item.id)" />
+          </el-select>
+          <div v-if="editor.networkConfigError" class="apicmob-gt-error">{{ editor.networkConfigError }}</div>
+          <el-table v-if="editor.form.networkConfig.placements.length" :data="editor.form.networkConfig.placements" size="mini" border class="apicmob-gt-placements">
+            <el-table-column label="名称" min-width="230">
+              <template slot-scope="{ row }">
+                <div class="apicmob-gt-placement-cell">
+                  <el-switch v-model="row.namePrefix" active-text="应用名前缀" />
+                  <el-input v-model="row.nameTemplate" size="mini" placeholder="位置名称" />
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="广告位ID" min-width="230">
+              <template slot-scope="{ row }">
+                <div class="apicmob-gt-placement-cell">
+                  <el-switch v-model="row.placementIdPrefix" active-text="应用名前缀" />
+                  <el-input v-model="row.placementIdTemplate" size="mini" placeholder="广告位ID" />
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="分隔符" width="92">
+              <template slot-scope="{ row }"><el-input v-model="row.separator" size="mini" maxlength="4" /></template>
+            </el-table-column>
+            <el-table-column label="类型" width="150">
+              <template slot-scope="{ row }">
+                <el-select v-model="row.typeId" size="mini" filterable placeholder="类型">
+                  <el-option v-for="item in editor.typesForEditor" :key="item.id" :label="item.name" :value="String(item.id)" />
+                </el-select>
+              </template>
+            </el-table-column>
+            <el-table-column label="尺寸（宽 × 高）" width="236">
+              <template slot-scope="{ row }">
+                <div class="apicmob-gt-size">
+                  <el-input-number v-model="row.width" size="mini" :min="0" :precision="0" controls-position="right" />
+                  <span>×</span>
+                  <el-input-number v-model="row.height" size="mini" :min="0" :precision="0" controls-position="right" />
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column width="52" align="center">
+              <template slot-scope="{ row }"><el-button type="text" icon="el-icon-delete" title="删除这一行" @click="removePlacementTemplate(row)" /></template>
+            </el-table-column>
+          </el-table>
+          <div v-else class="apicmob-gt-sub">还没有位置模板，点击下方“添加位置模板”。</div>
+          <el-button type="text" icon="el-icon-plus" @click="addPlacementTemplate">添加位置模板</el-button>
         </div>
       </section>
     </div>
@@ -1220,12 +1565,15 @@
             form: {
                 name: '', remark: '', moduleEnabled: false, templateId: '', templateName: '', fields: [],
                 resources: CHANNELS.map((channel) => ({ channel: channel.key, label: channel.label, enabled: false,
-                    sourceId: '', targetId: '', source: null, target: null, sourceOptions: [] })),
-                interfacesEnabled: false, interfaces: []
+                    resource: '', remark: '', targetId: '', target: null, options: [] })),
+                interfacesEnabled: false, interfaces: [],
+                networkConfigEnabled: false,
+                networkConfig: { networkId: '', networkName: '', placements: [] }
             },
             templates: [], templatesLoading: false, templatesError: '', activeTemplateId: '',
             tree: [], expandedKeys: [], treeLoading: false, treeError: '', treeFilter: '', catalog: {},
-            directory: [], directoryLoading: false, directoryError: ''
+            directoryLoading: false, directoryError: '',
+            networksForEditor: [], networksForEditorLoading: false, typesForEditor: [], networkConfigError: ''
         };
     }
 
@@ -1264,15 +1612,30 @@
                 editorError() {
                     const form = this.editor.form;
                     if (!text(form.name)) return '请填写功能组名称';
-                    if (!form.moduleEnabled && !this.anyResource && !form.interfacesEnabled) return '请至少开启一项：模组字段、辅料替换或接口';
+                    if (!form.moduleEnabled && !this.anyResource && !form.interfacesEnabled && !form.networkConfigEnabled) {
+                        return '请至少开启一项：模组字段、辅料、接口或集成位置';
+                    }
                     if (form.moduleEnabled) {
                         if (!form.templateId) return '请选择模组模板';
                         if (!form.fields.length) return '请勾选要设置的模组字段';
                         if (form.fields.some((field) => this.fieldError(field))) return '有字段值不符合要求，请按提示修改';
                     }
-                    const rule = form.resources.find((item) => item.enabled && (!item.source || !item.target));
-                    if (rule) return `${rule.label}替换：请选择源辅料和目标版本`;
+                    const rule = form.resources.find((item) => item.enabled && (!text(item.resource) || !id(item.targetId)));
+                    if (rule) return `${rule.label}：请填写资源标识和附加信息，并选择目标版本`;
                     if (form.interfacesEnabled && !form.interfaces.length) return '请选择要添加的接口';
+                    if (form.networkConfigEnabled) {
+                        if (!id(form.networkConfig.networkId)) return '集成位置：请选择联盟';
+                        if (!form.networkConfig.placements.length) return '集成位置：请至少添加一个位置模板';
+                        for (const item of form.networkConfig.placements) {
+                            if (!text(item.nameTemplate)) return '集成位置：请填写位置名称';
+                            if (!text(item.placementIdTemplate)) return '集成位置：请填写广告位ID';
+                            if (!id(item.typeId)) return '集成位置：请选择广告位类型';
+                        }
+                        const names = form.networkConfig.placements.map((item) => text(item.nameTemplate));
+                        if (new Set(names).size !== names.length) return '集成位置：位置名称不能重复';
+                        const placementIds = form.networkConfig.placements.map((item) => text(item.placementIdTemplate));
+                        if (new Set(placementIds).size !== placementIds.length) return '集成位置：广告位ID不能重复';
+                    }
                     return '';
                 },
                 pickerRows() {
@@ -1307,6 +1670,7 @@
                     if (group.module) columns.push({ kind: 'module', label: '模组字段' });
                     group.resources.forEach((rule) => columns.push({ kind: rule.channel, label: channelLabel(rule.channel) }));
                     if (group.interfaces.length) columns.push({ kind: 'interfaces', label: '接口' });
+                    if (group.networkConfig) columns.push({ kind: 'network', label: '集成位置' });
                     return columns;
                 },
                 previewRows() {
@@ -1425,11 +1789,19 @@
                         editor.form.resources.forEach((rule) => {
                             const saved = group.resources.find((item) => item.channel === rule.channel);
                             if (!saved) return;
-                            Object.assign(rule, { enabled: true, source: pickResource(saved.source), target: pickResource(saved.target),
-                                sourceId: id(saved.source.id), targetId: id(saved.target.id), sourceOptions: [pickResource(saved.source)] });
+                            Object.assign(rule, { enabled: true, resource: saved.resource, remark: saved.remark,
+                                targetId: id(saved.targetId), target: saved.target ? pickResource(saved.target) : null });
                         });
                         editor.form.interfacesEnabled = group.interfaces.length > 0;
                         editor.form.interfaces = group.interfaces.map(pickInterface);
+                        if (group.networkConfig) {
+                            editor.form.networkConfigEnabled = true;
+                            editor.form.networkConfig = {
+                                networkId: id(group.networkConfig.networkId),
+                                networkName: group.networkConfig.networkName,
+                                placements: group.networkConfig.placements.map((item) => ({ ...item }))
+                            };
+                        }
                     }
                     editor.snapshot = JSON.stringify(this.formSnapshot(editor.form));
                     this.editor = editor;
@@ -1437,13 +1809,22 @@
                         await this.loadTemplates();
                         await this.loadTree(editor.form.templateId, true);
                     }
-                    if (this.anyResource) this.ensureDirectory();
+                    if (this.anyResource) {
+                        for (const rule of editor.form.resources) {
+                            if (rule.enabled) await this.loadResourceOptions(rule);
+                        }
+                    }
+                    if (editor.form.networkConfigEnabled) await this.loadNetworksForEditor();
                 },
                 formSnapshot(form) {
+                    const network = form.networkConfig;
                     return [form.name, form.remark, form.moduleEnabled, form.templateId,
                         form.fields.map((field) => [field.key, serializeValue(field, field.ui).value]),
-                        form.resources.map((rule) => [rule.enabled, rule.sourceId, rule.targetId]),
-                        form.interfacesEnabled, form.interfaces.map((item) => id(item.id))];
+                        form.resources.map((rule) => [rule.enabled, rule.resource, rule.remark, rule.targetId]),
+                        form.interfacesEnabled, form.interfaces.map((item) => id(item.id)),
+                        form.networkConfigEnabled, network.networkId,
+                        network.placements.map((item) => [item.nameTemplate, item.namePrefix, item.placementIdTemplate,
+                            item.placementIdPrefix, item.separator, item.typeId, item.width, item.height])];
                 },
                 async loadTemplates() {
                     const editor = this.editor;
@@ -1530,13 +1911,21 @@
                     if (field.missing) return '模板中已没有这个字段，请移除';
                     return serializeValue(field, field.ui).error || '';
                 },
-                async ensureDirectory() {
+                async loadResourceOptions(rule) {
                     const editor = this.editor;
-                    if (editor.directory.length || editor.directoryLoading) return;
-                    editor.directoryLoading = true;
                     editor.directoryError = '';
+                    if (!text(rule.resource)) {
+                        rule.options = rule.target ? [rule.target] : [];
+                        return;
+                    }
+                    editor.directoryLoading = true;
                     try {
-                        editor.directory = await ctx.loadDirectory();
+                        const rows = await ctx.loadDirectory();
+                        const options = rows.filter((row) => text(row.resource) === text(rule.resource)
+                            && String(row.remark ?? '') === String(rule.remark ?? '') && row.status === 'active');
+                        if (rule.target && !options.some((row) => id(row.id) === id(rule.target.id))) options.unshift(rule.target);
+                        rule.options = options;
+                        if (!options.length) editor.directoryError = `没有符合条件且启用中的辅料版本：${rule.resource}`;
                     } catch (error) {
                         editor.directoryError = '读取辅料目录失败：' + error.message;
                     } finally {
@@ -1544,30 +1933,69 @@
                     }
                 },
                 onResourceToggle(rule) {
-                    if (rule.enabled) this.ensureDirectory().then(() => this.searchDirectory(rule, ''));
+                    if (rule.enabled) this.loadResourceOptions(rule);
                 },
-                searchDirectory(rule, query) {
-                    const keyword = text(query).toLowerCase();
-                    const rows = this.editor.directory.filter((row) => row.status === 'active');
-                    const matched = keyword ? rows.filter((row) => [row.resource, row.resource_ver, row.description, row.remark]
-                        .some((value) => String(value ?? '').toLowerCase().includes(keyword))) : rows;
-                    const options = [...(rule.source ? [rule.source] : []), ...matched.slice(0, 80)];
-                    rule.sourceOptions = options.filter((row, index) => options.findIndex((item) => id(item.id) === id(row.id)) === index);
-                },
-                onSourcePick(rule) {
-                    rule.source = pickResource(rule.sourceOptions.find((row) => id(row.id) === rule.sourceId));
-                    rule.target = null;
+                onResourceKeyChange(rule) {
                     rule.targetId = '';
-                },
-                targetsOf(rule) {
-                    if (!rule.source) return [];
-                    const list = ctx.core.matchingResources(this.editor.directory, rule.source).filter((row) => row.status === 'active');
-                    if (rule.target && !list.some((row) => id(row.id) === id(rule.target.id))) list.unshift(rule.target);
-                    return list;
+                    rule.target = null;
+                    rule.options = [];
+                    if (text(rule.resource)) this.loadResourceOptions(rule);
                 },
                 onTargetPick(rule) {
-                    rule.target = pickResource(this.targetsOf(rule).find((row) => id(row.id) === rule.targetId));
+                    rule.target = rule.options.find((row) => id(row.id) === id(rule.targetId)) || rule.target;
                 },
+                async loadNetworksForEditor() {
+                    const editor = this.editor;
+                    if (editor.networksForEditorLoading) return;
+                    editor.networksForEditorLoading = true;
+                    editor.networkConfigError = '';
+                    try {
+                        editor.networksForEditor = listOf(await ctx.request('sdk', '/sdk/network/all'));
+                        const form = editor.form.networkConfig;
+                        const preferred = editor.networksForEditor.find((item) => text(item.network).toLowerCase() === 'appicdsp');
+                        if (!id(form.networkId) && preferred) form.networkId = String(preferred.id);
+                        if (id(form.networkId)) await this.loadNetworkTypes();
+                    } catch (error) {
+                        editor.networkConfigError = '读取联盟失败：' + error.message;
+                    } finally {
+                        editor.networksForEditorLoading = false;
+                    }
+                },
+                async loadNetworkTypes() {
+                    const editor = this.editor;
+                    const form = editor.form.networkConfig;
+                    editor.typesForEditor = [];
+                    if (!id(form.networkId)) return;
+                    try {
+                        editor.typesForEditor = listOf(await ctx.request('sdk', '/sdk/network/placement/type/all',
+                            { params: { network_id: form.networkId } }));
+                    } catch (error) {
+                        editor.networkConfigError = '读取广告位类型失败：' + error.message;
+                    }
+                },
+                onNetworkConfigToggle(enabled) {
+                    if (enabled && !this.editor.networksForEditor.length) this.loadNetworksForEditor();
+                },
+                onNetworkConfigChange(networkId) {
+                    const editor = this.editor;
+                    const form = editor.form.networkConfig;
+                    form.networkId = id(networkId);
+                    const network = editor.networksForEditor.find((item) => id(item.id) === id(networkId));
+                    if (network) form.networkName = networkLabelOf(network);
+                    this.loadNetworkTypes();
+                },
+                addPlacementTemplate() {
+                    this.editor.form.networkConfig.placements.push({
+                        key: newGroupId(), nameTemplate: '', placementIdTemplate: '',
+                        namePrefix: true, placementIdPrefix: false, separator: '-',
+                        typeId: '', typeName: '', width: 0, height: 0
+                    });
+                },
+                removePlacementTemplate(row) {
+                    const placements = this.editor.form.networkConfig.placements;
+                    placements.splice(placements.indexOf(row), 1);
+                },
+                networkLabel: networkLabelOf,
                 async openPicker() {
                     const picker = this.picker;
                     picker.visible = true;
@@ -1613,8 +2041,13 @@
                                 optional: field.optional, value: serializeValue(field, field.ui).value }))
                         } : null,
                         resources: form.resources.filter((rule) => rule.enabled)
-                            .map((rule) => ({ channel: rule.channel, source: rule.source, target: rule.target })),
+                            .map((rule) => ({ channel: rule.channel, resource: rule.resource, remark: rule.remark,
+                                targetId: rule.targetId, target: rule.target })),
                         interfaces: form.interfacesEnabled ? form.interfaces : [],
+                        networkConfig: form.networkConfigEnabled ? {
+                            networkId: form.networkConfig.networkId, networkName: form.networkConfig.networkName,
+                            placements: form.networkConfig.placements.map((item) => ({ ...item }))
+                        } : null,
                         createdAt: editor.createdAt || now, updatedAt: now
                     });
                 },
@@ -1771,8 +2204,9 @@
                     const count = (kind) => rows.filter((row) => row.ops.some((op) => op.kind === kind && op.status === 'change')).length;
                     const parts = [];
                     if (session.group.module) parts.push(`模组字段 ${count('module')} 个`);
-                    session.group.resources.forEach((rule) => parts.push(`${channelLabel(rule.channel)}替换 ${count(rule.channel)} 个`));
+                    session.group.resources.forEach((rule) => parts.push(`${channelLabel(rule.channel)} ${count(rule.channel)} 个`));
                     if (session.group.interfaces.length) parts.push(`新增接口 ${count('interfaces')} 个`);
+                    if (session.group.networkConfig) parts.push(`集成位置 ${count('network')} 个`);
                     try {
                         await this.$confirm(`将修改 ${rows.length} 个配置（${parts.join('，')}）。按顺序逐个执行，每项写入前重新读取、写入后回读核对；单个配置失败不影响后续配置，也不会自动重试。执行期间请勿关闭页面。`,
                             '确认执行', { type: 'warning', confirmButtonText: '开始执行', cancelButtonText: '取消' });
@@ -1784,9 +2218,7 @@
                     Object.assign(run, { running: true, stopRequested: false, done: 0, total: rows.length, finished: false, error: '' });
                     session.preview.rows.forEach((row) => { row.result = rows.includes(row) ? { status: 'waiting', message: '', details: [] } : null; });
                     ctx.resetAuth();
-                    let catalog;
                     try {
-                        if (session.group.resources.length) catalog = await ctx.core.allRows(ctx.sdk, '/sdk/resource/index');
                         for (const row of rows) {
                             if (run.stopRequested || ctx.authFailed()) {
                                 row.result = { status: 'unrun', message: ctx.authFailed() ? '登录失效，未执行' : '已停止，未执行', details: [] };
@@ -1798,14 +2230,14 @@
                                 if (current && current.scrollIntoView) current.scrollIntoView({ block: 'nearest' });
                             });
                             try {
-                                row.result = await executeConfig(ctx, session.group, row.config, row.ops, catalog);
+                                row.result = await executeConfig(ctx, session.group, row.config, row.ops);
                             } catch (error) {
                                 row.result = { status: 'failed', message: error.message, details: [] };
                             }
                             run.done++;
                         }
                     } catch (error) {
-                        run.error = '执行前读取辅料目录失败：' + error.message;
+                        run.error = error.message;
                         rows.forEach((row) => { if (row.result && row.result.status === 'waiting') row.result = { status: 'unrun', message: '未执行', details: [] }; });
                     } finally {
                         run.running = false;
@@ -1827,417 +2259,9 @@
         };
     }
 
-    const NETWORK_TEMPLATE = `
-<d2-container type="card" class="apicmob-gt">
-  <template slot="header">
-    <div class="apicmob-gt-head">
-      <div>
-        <div class="apicmob-gt-head__title">联盟应用与位置</div>
-        <div class="apicmob-gt-head__desc">在 SDK 联盟下新建联盟应用和联盟位置；提交后自动回读列表核对结果。</div>
-      </div>
-    </div>
-  </template>
-  <div class="apicmob-gt-panel apicmob-gt-panel--form">
-  <el-form inline size="small" class="apicmob-gt-scope" @submit.native.prevent>
-    <el-form-item label="联盟">
-      <el-select v-model="networkId" filterable placeholder="选择联盟" :loading="networksLoading" style="width: 240px" @change="onNetworkChange">
-        <el-option v-for="item in networks" :key="item.id" :label="networkLabel(item)" :value="item.id" />
-      </el-select>
-    </el-form-item>
-    <el-form-item label="联盟应用">
-      <el-select v-model="appId" filterable clearable placeholder="选择联盟应用" :disabled="!networkId" :loading="appsLoading" style="width: 360px" @change="loadPlacements">
-        <el-option v-for="item in apps" :key="item.id" :label="appLabel(item)" :value="item.id">
-          <div class="apicmob-gt-option"><span>{{ item.name }}</span><span class="apicmob-gt-option__sub">{{ osText(item.os) }} · {{ item.bundle_id || '无包名' }}</span></div>
-        </el-option>
-      </el-select>
-    </el-form-item>
-    <el-form-item>
-      <el-button icon="el-icon-plus" :disabled="!networkId" @click="openAppDialog">新建联盟应用</el-button>
-    </el-form-item>
-  </el-form>
-  </div>
-  <el-alert v-if="error" type="error" :title="error" show-icon class="apicmob-gt-alert" @close="error = ''" />
-  <div v-if="appId" class="apicmob-gt-panel">
-    <div class="apicmob-gt-block__head">
-      <span class="apicmob-gt-block__title">联盟位置</span>
-      <span class="apicmob-gt-sub">{{ currentApp ? appLabel(currentApp) : '' }} · 共 {{ placements.length }} 个</span>
-      <el-button type="primary" size="small" icon="el-icon-plus" @click="openPlacementDialog">新建联盟位置</el-button>
-    </div>
-    <el-table :data="placements" size="small" border height="480" v-loading="placementsLoading" empty-text="该应用还没有联盟位置">
-      <el-table-column label="状态" width="76" align="center">
-        <template slot-scope="{ row }"><el-tag size="mini" :type="row.status === 'active' ? 'success' : 'info'">{{ row.status === 'active' ? '开启' : '暂停' }}</el-tag></template>
-      </el-table-column>
-      <el-table-column label="广告位ID" prop="placement_id" min-width="200" show-overflow-tooltip />
-      <el-table-column label="名称" prop="name" min-width="180" show-overflow-tooltip />
-      <el-table-column label="类型" min-width="120">
-        <template slot-scope="{ row }">{{ row.placement_type_name || typeName(row.placement_type_id) }}</template>
-      </el-table-column>
-      <el-table-column label="尺寸" width="110">
-        <template slot-scope="{ row }">{{ row.width || 0 }} × {{ row.height || 0 }}</template>
-      </el-table-column>
-      <el-table-column label="创建时间" width="170">
-        <template slot-scope="{ row }">{{ formatTime(row.create_time) }}</template>
-      </el-table-column>
-    </el-table>
-  </div>
-  <div v-else-if="networkId" class="apicmob-gt-panel">
-    <el-empty :image-size="88" description="选择联盟应用查看它的联盟位置，或新建联盟应用" />
-  </div>
-
-  <el-dialog title="新建联盟应用" :visible.sync="appDialog.visible" width="580px" append-to-body :close-on-click-modal="false" custom-class="apicmob-gt-dialog">
-    <el-form label-width="120px" size="small" @submit.native.prevent>
-      <el-form-item label="联盟">{{ network ? networkLabel(network) : '' }}</el-form-item>
-      <el-form-item label="系统" required>
-        <el-radio-group v-model="appDialog.form.os" @change="appDialog.form.supply_app_id = ''">
-          <el-radio-button label="android">安卓</el-radio-button>
-          <el-radio-button label="ios">苹果</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-      <el-form-item label="关联流量应用" :required="linkRequired">
-        <el-select v-model="appDialog.form.supply_app_id" filterable clearable :loading="supplyAppsLoading" placeholder="选择 SDK 流量应用，自动带入名称和包名" style="width: 100%" @change="onSupplyAppPick">
-          <el-option v-for="item in supplyAppOptions" :key="item.id" :label="supplyAppLabel(item)" :value="item.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="名称" required><el-input v-model="appDialog.form.name" placeholder="联盟应用名称" /></el-form-item>
-      <el-form-item label="包名" required><el-input v-model="appDialog.form.bundle_id" placeholder="例如 com.example.app" /></el-form-item>
-      <el-form-item label="应用ID"><el-input v-model="appDialog.form.app_id" placeholder="联盟侧应用 ID，可选" /></el-form-item>
-      <el-form-item label="应用密钥"><el-input v-model="appDialog.form.app_key" placeholder="可选" /></el-form-item>
-    </el-form>
-    <div v-if="appDialog.error" class="apicmob-gt-error">{{ appDialog.error }}</div>
-    <span slot="footer">
-      <el-button size="small" :disabled="appDialog.saving" @click="appDialog.visible = false">取消</el-button>
-      <el-button type="primary" size="small" :loading="appDialog.saving" @click="createApp">创建</el-button>
-    </span>
-  </el-dialog>
-
-  <el-dialog title="新建联盟位置" :visible="placementDialog.visible" width="1060px" append-to-body :close-on-click-modal="false" :show-close="!placementDialog.running" :before-close="closePlacementDialog" custom-class="apicmob-gt-dialog">
-    <div class="apicmob-gt-toolbar">
-      <span class="apicmob-gt-sub">联盟应用：{{ currentApp ? appLabel(currentApp) : '' }}。每行创建一个联盟位置，按顺序提交，全部提交后回读列表核对。</span>
-    </div>
-    <el-table :data="placementDialog.rows" size="small" border max-height="460" row-key="key">
-      <el-table-column label="广告位ID" min-width="190">
-        <template slot-scope="{ row }"><el-input v-model="row.placement_id" size="mini" placeholder="联盟侧广告位 ID" :disabled="row.locked || placementDialog.running" /></template>
-      </el-table-column>
-      <el-table-column label="名称" min-width="170">
-        <template slot-scope="{ row }"><el-input v-model="row.name" size="mini" placeholder="名称" :disabled="row.locked || placementDialog.running" /></template>
-      </el-table-column>
-      <el-table-column label="类型" width="160">
-        <template slot-scope="{ row }">
-          <el-select v-model="row.placement_type_id" size="mini" filterable placeholder="类型" :loading="typesLoading" :disabled="row.locked || placementDialog.running">
-            <el-option v-for="item in types" :key="item.id" :label="item.name" :value="item.id" />
-          </el-select>
-        </template>
-      </el-table-column>
-      <el-table-column label="尺寸（宽 × 高）" width="236">
-        <template slot-scope="{ row }">
-          <div class="apicmob-gt-size">
-            <el-input-number v-model="row.width" size="mini" :min="0" :precision="0" controls-position="right" :disabled="row.locked || placementDialog.running" />
-            <span>×</span>
-            <el-input-number v-model="row.height" size="mini" :min="0" :precision="0" controls-position="right" :disabled="row.locked || placementDialog.running" />
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="结果" min-width="180">
-        <template slot-scope="{ row }">
-          <div v-if="row.status" class="apicmob-gt-op">
-            <el-tag size="mini" :type="statusTag(row.status)">{{ statusLabel(row.status) }}</el-tag>
-            <span class="apicmob-gt-op__text" :title="row.message">{{ row.message }}</span>
-          </div>
-          <span v-else-if="placementDialog.attempted && rowError(row)" class="apicmob-gt-error">{{ rowError(row) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column width="52" align="center">
-        <template slot-scope="{ row }"><el-button type="text" icon="el-icon-delete" title="删除这一行" :disabled="row.locked || placementDialog.running || placementDialog.rows.length === 1" @click="removePlacementRow(row)" /></template>
-      </el-table-column>
-    </el-table>
-    <el-button type="text" icon="el-icon-plus" :disabled="placementDialog.running" @click="addPlacementRow">添加一行</el-button>
-    <div v-if="placementDialog.error" class="apicmob-gt-error">{{ placementDialog.error }}</div>
-    <span slot="footer">
-      <el-button size="small" :disabled="placementDialog.running" @click="closePlacementDialog()">关闭</el-button>
-      <el-button type="primary" size="small" :loading="placementDialog.running" :disabled="!pendingRows.length" @click="createPlacements">创建 {{ pendingRows.length }} 个</el-button>
-    </span>
-  </el-dialog>
-</d2-container>`;
-
-    const PLACEMENT_STATUS = Object.freeze({
-        running: Object.freeze({ label: '提交中', tag: '' }),
-        submitted: Object.freeze({ label: '已提交', tag: '' }),
-        success: Object.freeze({ label: '已创建', tag: 'success' }),
-        failed: Object.freeze({ label: '失败', tag: 'danger' }),
-        unrun: Object.freeze({ label: '未提交', tag: 'info' })
-    });
-
-    function emptyNetworkApp() {
-        return { os: 'android', supply_app_id: '', name: '', bundle_id: '', app_id: '', app_key: '' };
-    }
-
-    let placementRowSeed = 0;
-    function newPlacementRow(previous) {
-        placementRowSeed += 1;
-        return { key: `row-${placementRowSeed}`, placement_id: '', name: '',
-            placement_type_id: previous ? previous.placement_type_id : '', width: previous ? previous.width : 0,
-            height: previous ? previous.height : 0, status: '', message: '', locked: false };
-    }
-
-    function createNetworkPage(ctx) {
-        return {
-            name: PAGES[1].name,
-            template: NETWORK_TEMPLATE,
-            data() {
-                return {
-                    networks: [], networksLoading: false, networkId: '',
-                    apps: [], appsLoading: false, appId: '',
-                    placements: [], placementsLoading: false,
-                    types: [], typesLoading: false,
-                    supplyApps: [], supplyAppsLoading: false,
-                    error: '',
-                    appDialog: { visible: false, saving: false, error: '', form: emptyNetworkApp() },
-                    placementDialog: { visible: false, running: false, attempted: false, error: '', rows: [] }
-                };
-            },
-            computed: {
-                network() { return this.networks.find((item) => id(item.id) === id(this.networkId)) || null; },
-                currentApp() { return this.apps.find((item) => id(item.id) === id(this.appId)) || null; },
-                // The CMS marks the linked traffic app as required for its own DSP and ADX networks.
-                linkRequired() { return ['appicdsp', 'appicadx'].includes(text(this.network && this.network.network).toLowerCase()); },
-                supplyAppOptions() {
-                    const os = this.appDialog.form.os;
-                    return this.supplyApps.filter((item) => !os || !item.os || item.os === os);
-                },
-                pendingRows() { return this.placementDialog.rows.filter((row) => row.status !== 'success'); }
-            },
-            created() {
-                this.loadNetworks();
-            },
-            methods: {
-                osText(os) { return os === 'ios' ? '苹果' : os === 'android' ? '安卓' : text(os) || '未知系统'; },
-                networkLabel(item) {
-                    const name = text(item.name);
-                    const code = text(item.network);
-                    if (name && code && name !== code) return `${name}（${code}）`;
-                    return name || code || `联盟 ${item.id}`;
-                },
-                appLabel(item) { return `${text(item.name) || '应用 ' + item.id} · ${this.osText(item.os)}`; },
-                supplyAppLabel(item) { return [text(item.name) || `应用 ${item.id}`, this.osText(item.os), text(item.bundle_id)].filter(Boolean).join(' · '); },
-                typeName(typeId) {
-                    const type = this.types.find((item) => id(item.id) === id(typeId));
-                    return type ? type.name : '—';
-                },
-                formatTime(value) {
-                    if (!value) return '—';
-                    const date = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value);
-                    if (Number.isNaN(date.getTime())) return String(value);
-                    const pad = (number) => String(number).padStart(2, '0');
-                    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-                },
-                statusTag(status) { return (PLACEMENT_STATUS[status] || PLACEMENT_STATUS.failed).tag; },
-                statusLabel(status) { return (PLACEMENT_STATUS[status] || PLACEMENT_STATUS.failed).label; },
-                async loadNetworks() {
-                    this.networksLoading = true;
-                    this.error = '';
-                    try {
-                        this.networks = listOf(await ctx.request('sdk', '/sdk/network/all'));
-                        const preferred = this.networks.find((item) => text(item.network).toLowerCase() === 'appicdsp');
-                        if (!this.networkId && preferred) {
-                            this.networkId = preferred.id;
-                            await this.onNetworkChange();
-                        }
-                    } catch (error) {
-                        this.error = '读取联盟失败：' + error.message;
-                    } finally {
-                        this.networksLoading = false;
-                    }
-                },
-                async onNetworkChange() {
-                    this.appId = '';
-                    this.apps = [];
-                    this.placements = [];
-                    this.types = [];
-                    if (!id(this.networkId)) return;
-                    await Promise.all([this.loadApps(), this.loadTypes()]);
-                },
-                async loadApps() {
-                    const networkId = this.networkId;
-                    this.appsLoading = true;
-                    try {
-                        const apps = listOf(await ctx.request('sdk', '/sdk/network/app/all', { params: { network_id: networkId } }));
-                        if (id(networkId) === id(this.networkId)) this.apps = apps;
-                    } catch (error) {
-                        this.error = '读取联盟应用失败：' + error.message;
-                    } finally {
-                        this.appsLoading = false;
-                    }
-                },
-                async loadTypes() {
-                    const networkId = this.networkId;
-                    this.typesLoading = true;
-                    try {
-                        const types = listOf(await ctx.request('sdk', '/sdk/network/placement/type/all', { params: { network_id: networkId } }));
-                        if (id(networkId) === id(this.networkId)) this.types = types;
-                    } catch (error) {
-                        this.error = '读取广告位类型失败：' + error.message;
-                    } finally {
-                        this.typesLoading = false;
-                    }
-                },
-                async loadPlacements() {
-                    const appId = this.appId;
-                    this.placements = [];
-                    if (!id(appId)) return;
-                    this.placementsLoading = true;
-                    try {
-                        const rows = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
-                            { network_id: this.networkId, network_app_id: appId, keyword: '' });
-                        if (id(appId) === id(this.appId)) this.placements = rows;
-                    } catch (error) {
-                        if (id(appId) === id(this.appId)) this.error = '读取联盟位置失败：' + error.message;
-                    } finally {
-                        if (id(appId) === id(this.appId)) this.placementsLoading = false;
-                    }
-                },
-                async openAppDialog() {
-                    this.appDialog = { visible: true, saving: false, error: '', form: emptyNetworkApp() };
-                    if (this.supplyApps.length || this.supplyAppsLoading) return;
-                    this.supplyAppsLoading = true;
-                    try {
-                        this.supplyApps = listOf(await ctx.request('sdk', '/sdk/supply/app/all'));
-                    } catch (error) {
-                        this.appDialog.error = '读取流量应用失败：' + error.message;
-                    } finally {
-                        this.supplyAppsLoading = false;
-                    }
-                },
-                onSupplyAppPick(value) {
-                    const app = this.supplyApps.find((item) => id(item.id) === id(value));
-                    if (!app) return;
-                    const form = this.appDialog.form;
-                    if (!text(form.name)) form.name = text(app.name);
-                    if (!text(form.bundle_id)) form.bundle_id = text(app.bundle_id);
-                },
-                appFormError() {
-                    const form = this.appDialog.form;
-                    if (!form.os) return '请选择系统';
-                    if (this.linkRequired && !id(form.supply_app_id)) return '这个联盟需要选择关联流量应用';
-                    if (!text(form.name)) return '请填写名称';
-                    if (!text(form.bundle_id)) return '请填写包名';
-                    const linked = this.supplyApps.find((item) => id(item.id) === id(form.supply_app_id));
-                    if (linked && text(linked.bundle_id) && text(linked.bundle_id) !== text(form.bundle_id)) return '包名与关联流量应用的包名不一致';
-                    const duplicate = this.apps.find((item) => item.os === form.os && text(item.bundle_id) === text(form.bundle_id));
-                    if (duplicate) return `该联盟下已有相同系统和包名的应用：${duplicate.name}`;
-                    return '';
-                },
-                async createApp() {
-                    const dialog = this.appDialog;
-                    const form = dialog.form;
-                    dialog.error = this.appFormError();
-                    if (dialog.error) return;
-                    dialog.saving = true;
-                    try {
-                        const before = new Set(this.apps.map((item) => id(item.id)));
-                        await ctx.request('sdk', '/sdk/network/app/add', { data: {
-                            network_id: this.networkId, publisher_app_id: '', name: text(form.name), os: form.os,
-                            bundle_id: text(form.bundle_id), app_id: text(form.app_id), app_key: text(form.app_key),
-                            supply_app_id: form.supply_app_id === '' ? '' : form.supply_app_id
-                        } });
-                        await this.loadApps();
-                        const created = this.apps.find((item) => !before.has(id(item.id)) && item.os === form.os
-                            && text(item.bundle_id) === text(form.bundle_id));
-                        dialog.visible = false;
-                        if (created) {
-                            this.appId = created.id;
-                            await this.loadPlacements();
-                            this.$message.success('联盟应用已创建');
-                        } else {
-                            this.$message.warning('已提交创建，但未在联盟应用列表中找到，请刷新核对');
-                        }
-                    } catch (error) {
-                        dialog.error = error.message;
-                    } finally {
-                        dialog.saving = false;
-                    }
-                },
-                openPlacementDialog() {
-                    this.placementDialog = { visible: true, running: false, attempted: false, error: '', rows: [newPlacementRow()] };
-                    if (!this.types.length) this.loadTypes();
-                },
-                addPlacementRow() {
-                    const rows = this.placementDialog.rows;
-                    rows.push(newPlacementRow(rows[rows.length - 1]));
-                },
-                removePlacementRow(row) {
-                    this.placementDialog.rows = this.placementDialog.rows.filter((item) => item !== row);
-                },
-                rowError(row) {
-                    if (row.status === 'success') return '';
-                    const placementId = text(row.placement_id);
-                    if (!placementId) return '请填写广告位ID';
-                    if (!text(row.name)) return '请填写名称';
-                    if (!id(row.placement_type_id)) return '请选择类型';
-                    if (this.placementDialog.rows.some((item) => item !== row && text(item.placement_id) === placementId)) return '广告位ID重复';
-                    if (this.placements.some((item) => text(item.placement_id) === placementId)) return '该应用下已有这个广告位ID';
-                    return '';
-                },
-                async createPlacements() {
-                    const dialog = this.placementDialog;
-                    dialog.attempted = true;
-                    dialog.error = '';
-                    const rows = dialog.rows.filter((row) => row.status !== 'success');
-                    if (!rows.length) return;
-                    if (rows.some((row) => this.rowError(row))) {
-                        dialog.error = '请先按提示修正标红的行';
-                        return;
-                    }
-                    dialog.running = true;
-                    rows.forEach((row) => { row.status = ''; row.message = ''; });
-                    ctx.resetAuth();
-                    for (const row of rows) {
-                        if (ctx.authFailed()) {
-                            row.status = 'unrun';
-                            row.message = '登录失效，未提交';
-                            continue;
-                        }
-                        row.status = 'running';
-                        try {
-                            await ctx.request('sdk', '/sdk/network/placement/add', { data: {
-                                placement_id: text(row.placement_id), network_id: this.networkId, network_app_id: this.appId,
-                                name: text(row.name), type: '', placement_type_id: row.placement_type_id,
-                                width: Number(row.width) || 0, height: Number(row.height) || 0
-                            } });
-                            row.status = 'submitted';
-                            row.message = '已提交，等待核对';
-                        } catch (error) {
-                            row.status = 'failed';
-                            row.message = error.message;
-                        }
-                    }
-                    try {
-                        await this.loadPlacements();
-                        rows.filter((row) => row.status === 'submitted').forEach((row) => {
-                            const found = this.placements.find((item) => text(item.placement_id) === text(row.placement_id));
-                            row.status = found ? 'success' : 'failed';
-                            row.message = found ? `已创建，ID ${found.id}` : '已提交，但回读未找到，请刷新核对';
-                            row.locked = Boolean(found);
-                        });
-                    } catch (error) {
-                        dialog.error = '回读联盟位置失败：' + error.message;
-                    } finally {
-                        dialog.running = false;
-                    }
-                    const created = rows.filter((row) => row.status === 'success').length;
-                    if (created) this.$message.success(`已创建 ${created} 个联盟位置`);
-                },
-                closePlacementDialog(done) {
-                    if (this.placementDialog.running) return;
-                    this.placementDialog.visible = false;
-                    if (typeof done === 'function') done();
-                }
-            }
-        };
-    }
-
     // ── App context and boot ──────────────────────────────────────────────
 
-    function createApp(win, runtime, core, Vue) {
+    function createApp(win, runtime, core, applyTemplate, Vue) {
         let authFailed = false;
         const request = createRequest(win, runtime.getCmsVersion, () => { authFailed = true; });
         const state = Vue.observable({ groups: loadGroups(win.localStorage), session: null });
@@ -2270,9 +2294,16 @@
                 async () => listOf(await request('cms', '/system/config_template/module/index', { params: { id: templateId } }))),
             loadDirectory: () => cached('directory', () => core.allRows(ctx.sdk, '/sdk/resource/index'), 60 * 1000),
             loadInterfaces: () => cached('interfaces', () => readAll(request, 'sdk', '/sdk/router/index', { keyword: '' }), 60 * 1000),
-            loadSupplies: () => cached('supplies', async () => listOf(await request('sdk', '/sdk/supply/all')))
+            loadSupplies: () => cached('supplies', async () => listOf(await request('sdk', '/sdk/supply/all'))),
+            readConfigDetail: (configId) => request('sdk', '/sdk/config/detail', { params: { id: configId } }),
+            migrateValues: (oldFieldList, newFieldList) => {
+                if (applyTemplate && typeof applyTemplate.migrateValues === 'function') {
+                    return applyTemplate.migrateValues(oldFieldList, newFieldList);
+                }
+                return { migrated: [], removed: [], added: [], typeChanged: [], stats: { values: 0, rows: 0 } };
+            }
         };
-        ctx.components = { groups: createGroupsPage(ctx), network: createNetworkPage(ctx) };
+        ctx.components = { groups: createGroupsPage(ctx) };
         win.addEventListener('storage', (event) => {
             if (event.key === STORAGE_KEY || event.key === null) state.groups = loadGroups(win.localStorage);
         });
@@ -2284,7 +2315,7 @@
         return ctx;
     }
 
-    function boot(win, runtime, core) {
+    function boot(win, runtime, core, applyTemplate) {
         let app = null;
         const guarded = new WeakSet();
         const subscribed = new WeakSet();
@@ -2303,7 +2334,7 @@
             if (!app) {
                 const Vue = win.Vue || root.constructor;
                 if (!Vue || typeof Vue.observable !== 'function') return;
-                app = createApp(win, runtime, core, Vue);
+                app = createApp(win, runtime, core, applyTemplate, Vue);
             }
             ensureStyle(win.document);
             if (!guarded.has(router)) {
@@ -2338,6 +2369,6 @@
         normalizeGroup, loadGroups, saveGroups, summarizeGroup,
         normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable,
         findSdkMenu, ensureMenu, removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute,
-        createApp, createGroupsPage, createNetworkPage, boot
+        createApp, createGroupsPage, boot
     };
 });

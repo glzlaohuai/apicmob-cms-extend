@@ -218,8 +218,8 @@ test('saved 功能组 survive a reload and corrupted entries are dropped', () =>
     assert.deepEqual(loadGroups(storage), []);
     const group = normalizeGroup({ id: 'g1', name: ' 开屏 ', remark: '', createdAt: 1, updatedAt: 2,
         module: { templateId: 7, templateName: '开屏模板', fields: [{ path: ['ad', 'enable'], names: ['广告', '开关'], type: 'switch', value: '1' }] },
-        resources: [{ channel: 'resource', source: { id: 1, resource: 'banner', resource_ver: '01' }, target: { id: 2, resource: 'banner', resource_ver: '02' } },
-            { channel: 'other', source: { id: 1 }, target: { id: 2 } }],
+        resources: [{ channel: 'resource', resource: 'banner', remark: '', targetId: 2, target: { id: 2, resource: 'banner', resource_ver: '02' } },
+            { channel: 'other', resource: 'x', remark: '', targetId: 1, target: { id: 1 } }],
         interfaces: [{ id: 9, api: 'ad', route: '/ad' }, { api: 'no-id' }] });
     saveGroups(storage, [group, { broken: true }]);
     assert.deepEqual(JSON.parse(store.get(STORAGE_KEY)).version, 1);
@@ -303,56 +303,209 @@ test('a module write that does not read back as expected is reported as written 
     assert.match(result.message, /回读后仍有 3 处/);
 });
 
-test('configs without a module, with another template or missing fields are not written', async () => {
+test('configs without a module skip the module item; another template or missing fields mark a rebuild', async () => {
     const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
     const unbound = await planConfig(makeCtx({}).ctx, group, { ...config, moduleId: '' });
     assert.deepEqual(unbound.map((op) => [op.status, op.message]), [['skip', '未绑定模组']]);
 
     const other = makeCtx({ '/system/module_config/detail': () => ({ code: 200, result: { module_config_template_id: 8, field_list: [] } }) });
     const differs = await planConfig(other.ctx, group, config);
-    assert.deepEqual(differs.map((op) => [op.status, op.message]), [['skip', '模板不同：模板 8']]);
+    // template differs → needsRebuild, status still 'change'
+    assert.equal(differs[0].status, 'change');
+    assert.equal(differs[0].needsRebuild, true);
+    assert.match(differs[0].message, /重建模组/);
 
     const missing = makeCtx({ '/system/module_config/detail': () => ({ code: 200, result: { module_config_template_id: 7, field_list: [] } }) });
     const blocked = await planConfig(missing.ctx, group, config);
-    assert.equal(blocked[0].status, 'error');
-    assert.match(blocked[0].message, /不存在/);
-    assert.equal(actionable(blocked), false);
+    // fields missing → needsRebuild
+    assert.equal(blocked[0].status, 'change');
+    assert.equal(blocked[0].needsRebuild, true);
+    assert.match(blocked[0].message, /重建模组/);
 });
 
-test('辅料 replacement follows the existing verified replace and skips configs without the source', async () => {
-    const rule = { channel: 'resource2', source: { id: 1, resource: 'banner', resource_ver: '01' }, target: { id: 2, resource: 'banner', resource_ver: '02' } };
-    assert.deepEqual(inspectBindings(rule, []), { status: 'skip', message: '未引用源辅料' });
-    assert.equal(inspectBindings(rule, [{ resource_id: 2 }]).status, 'same');
-    assert.equal(inspectBindings(rule, [{ resource_id: 1 }, { resource_id: 2 }]).status, 'error');
-    assert.equal(inspectBindings(rule, [{ resource_id: 1, status: 'suspend' }]).status, 'skip');
-    const binding = { id: 'b1', resource_id: 1, status: 'active', resource_resource_ver: '01' };
-    assert.equal(inspectBindings(rule, [binding]).status, 'change');
+test('辅料 inspectBindings: same when active binding exists, change when missing', () => {
+    const rule = { channel: 'resource', resource: 'banner', remark: '', targetId: '2', target: { id: 2, resource: 'banner', resource_ver: '02' } };
+    assert.equal(inspectBindings(rule, []).status, 'change');
+    assert.equal(inspectBindings(rule, [{ resource_resource: 'banner', resource_remark: '', status: 'active' }]).status, 'same');
+    assert.equal(inspectBindings(rule, [{ resource_resource: 'banner', resource_remark: '', status: 'suspend' }]).status, 'change');
+    assert.equal(inspectBindings({ ...rule, targetId: '' }, []).status, 'error');
+    // different remark → not same
+    assert.equal(inspectBindings(rule, [{ resource_resource: 'banner', resource_remark: 'extra', status: 'active' }]).status, 'change');
+});
 
-    const replaced = [];
-    const catalog = [{ id: 1 }, { id: 2 }];
-    const core = {
-        allRows: async (request, path, params) => {
-            assert.equal(path, '/sdk/config/resource2/index');
-            assert.deepEqual(params, { config_id: '10' });
-            return [binding];
-        },
-        replace: async (...args) => { replaced.push(args); return { resource_resource_ver: '02' }; }
-    };
-    const { ctx } = makeCtx({}, core);
-    const group = { module: null, resources: [rule], interfaces: [] };
-    const planned = await planConfig(ctx, group, config);
-    assert.deepEqual(planned.map((op) => [op.kind, op.label, op.status]), [['resource2', '辅料2', 'change']]);
-    const result = await executeConfig(ctx, group, config, planned, catalog);
+test('辅料 add flow: adds when absent, skips when already present, errors on duplication', async () => {
+    const rule = { channel: 'resource2', resource: 'banner', remark: '', targetId: '2', target: { id: 2, resource: 'banner', resource_ver: '02' } };
+    // Already present → plan returns same, execute returns same
+    const alreadyPresent = [{ resource_resource: 'banner', resource_remark: '', status: 'active', resource_id: 2 }];
+    const core1 = { allRows: async () => alreadyPresent };
+    const { ctx: ctx1 } = makeCtx({}, core1);
+    const planned1 = await planConfig(ctx1, { module: null, resources: [rule], interfaces: [] }, config);
+    assert.equal(planned1[0].status, 'same');
+
+    // Absent → plan returns change, execute adds
+    let bindings = [];
+    const added = [];
+    const core2 = { allRows: async () => bindings };
+    const { ctx: ctx2 } = makeCtx({
+        '/sdk/config/resource2/add/duplication': () => ({ code: 200, result: { list: [] } }),
+        '/sdk/config/resource2/add': ({ data }) => {
+            added.push(data);
+            bindings = [{ resource_id: data.resource_id[0], resource_resource: 'banner', resource_remark: '', status: 'active' }];
+            return { code: 200 };
+        }
+    }, core2);
+    const planned2 = await planConfig(ctx2, { module: null, resources: [rule], interfaces: [] }, config);
+    assert.equal(planned2[0].status, 'change');
+    const result = await executeConfig(ctx2, { module: null, resources: [rule], interfaces: [] }, config, planned2);
     assert.equal(result.status, 'success');
-    assert.equal(replaced.length, 1);
-    const [, channel, configId, displayed, selected, canSubmit, , guard, passedCatalog] = replaced[0];
-    assert.equal(channel, 'resource2');
-    assert.equal(configId, '10');
-    assert.equal(displayed, binding);
-    assert.equal(selected, rule.target);
-    assert.equal(canSubmit(), true);
-    assert.equal(guard, undefined);
-    assert.equal(passedCatalog, catalog);
+    assert.deepEqual(added, [{ config_id: '10', resource_id: ['2'] }]);
+
+    // Duplication → error
+    const core3 = { allRows: async () => [] };
+    const { ctx: ctx3 } = makeCtx({
+        '/sdk/config/resource2/add/duplication': () => ({ code: 200, result: { list: [{ id: 2 }] } })
+    }, core3);
+    const planned3 = [{ kind: 'resource2', label: '辅料2', status: 'change' }];
+    const r3 = await executeConfig(ctx3, { module: null, resources: [rule], interfaces: [] }, config, planned3);
+    assert.equal(r3.status, 'failed');
+    assert.match(r3.message, /重复/);
+});
+
+test('normalizeGroup reads old source/target format and new resource format', () => {
+    const old = normalizeGroup({ id: 'g', name: 'x', remark: '', resources: [
+        { channel: 'resource', source: { id: 1, resource: 'banner', resource_ver: '01', remark: '' }, target: { id: 2, resource: 'banner', resource_ver: '02', remark: '' } }
+    ], interfaces: [] });
+    assert.equal(old.resources[0].resource, 'banner');
+    assert.equal(old.resources[0].targetId, '2');
+    assert.equal(old.resources[0].remark, '');
+
+    const newFmt = normalizeGroup({ id: 'g2', name: 'y', remark: '', resources: [
+        { channel: 'resource2', resource: 'splash', remark: 'v2', targetId: 7, target: { id: 7, resource: 'splash', resource_ver: '03' } }
+    ], interfaces: [] });
+    assert.equal(newFmt.resources[0].resource, 'splash');
+    assert.equal(newFmt.resources[0].targetId, '7');
+});
+
+test('planModule marks needsRebuild when template differs or fields are missing', async () => {
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    // Template differs
+    const other = makeCtx({ '/system/module_config/detail': () => ({ code: 200, result: { module_config_template_id: 8, field_list: [] } }) });
+    const result1 = await planConfig(other.ctx, group, config);
+    assert.equal(result1[0].needsRebuild, true);
+    assert.equal(result1[0].status, 'change');
+    assert.match(result1[0].message, /重建模组/);
+
+    // Fields missing (template matches but field_list is empty)
+    const missing = makeCtx({ '/system/module_config/detail': () => ({ code: 200, result: { module_config_template_id: 7, field_list: [] } }) });
+    const result2 = await planConfig(missing.ctx, group, config);
+    assert.equal(result2[0].needsRebuild, true);
+    assert.equal(result2[0].status, 'change');
+});
+
+test('executeModule rebuild: deletes old, creates new, migrates values, saves', async () => {
+    let currentModuleId = '55';
+    let stored = moduleTree();
+    const steps = [];
+    const { ctx } = makeCtx({
+        '/system/module_config/detail': ({ params }) => ({ code: 200, result: {
+            name: '模组', module_config_template_id: params.id === '55' ? 8 : 7,
+            field_list: params.id === '55' ? moduleTree() : JSON.parse(JSON.stringify(stored))
+        } }),
+        '/sdk/config/detail': () => ({ code: 200, result: { id: '10', module_config_id: currentModuleId } }),
+        '/sdk/config/module_config/delete': ({ data }) => { steps.push('delete'); assert.equal(data.id, '10'); currentModuleId = ''; return { code: 200 }; },
+        '/sdk/config/module_config/add': ({ data }) => { steps.push('add'); assert.equal(data.module_config_template_id, '7'); currentModuleId = '99'; return { code: 200 }; },
+        '/system/module_config/update': ({ data }) => {
+            steps.push('save');
+            assert.equal(data.id, '99');
+            stored = JSON.parse(JSON.stringify(data.field_list));
+            return { code: 200 };
+        }
+    });
+    // The migration copies the old values into the new template tree.
+    ctx.migrateValues = (oldList, newList) => {
+        newList[0].children[0].field_value = oldList[0].children[0].field_value;
+        return { migrated: [], removed: [], added: [], typeChanged: [], stats: { values: 1, rows: 0 } };
+    };
+    ctx.readConfigDetail = (id) => ctx.request('sdk', '/sdk/config/detail', { params: { id } });
+    const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
+    const planned = [{ kind: 'module', label: '模组字段', status: 'change', needsRebuild: true }];
+    const result = await executeConfig(ctx, group, config, planned);
+    assert.deepEqual(steps, ['delete', 'add', 'save']);
+    assert.equal(result.status, 'success');
+    assert.match(result.details[0].message, /重建/);
+    // The saved module keeps the migrated value and has the group values applied.
+    assert.equal(stored[0].children[0].field_value, '1');
+    assert.equal(stored[0].children[1].field_value, '5000');
+});
+
+test('集成位置 pre-check skips apps without a system or bundle id', async () => {
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
+        { key: 't1', nameTemplate: 'home-name', namePrefix: true, placementIdTemplate: 'home-id', placementIdPrefix: true,
+            separator: '-', typeId: 'ty', width: 320, height: 50 }
+    ] };
+    const group = { module: null, resources: [], interfaces: [], networkConfig };
+    const { ctx } = makeCtx({
+        '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: '' }])
+    });
+    const planned = await planConfig(ctx, group, config);
+    assert.deepEqual(planned.map((op) => [op.kind, op.status]), [['network', 'skip']]);
+    assert.match(planned[0].message, /缺少系统或包名/);
+});
+
+test('集成位置 execution creates the network app and placement with app prefixes, then binds it', async () => {
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
+        { key: 't1', nameTemplate: 'home-name', namePrefix: true, placementIdTemplate: 'home-id', placementIdPrefix: true,
+            separator: '-', typeId: 'ty', width: 320, height: 50 }
+    ] };
+    const group = { module: null, resources: [], interfaces: [], networkConfig };
+    let netApps = [];
+    let placements = [];
+    let channel = { id: 'c1', cohort_id: '', cohort_placement_list: [] };
+    const writes = [];
+    const { ctx } = makeCtx({
+        '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: 'com.a' }]),
+        '/sdk/network/app/all': () => page(netApps),
+        '/sdk/network/app/add': ({ data }) => {
+            writes.push(['app/add', data]);
+            netApps = [{ id: 'na1', supply_app_id: 3, network_id: 'nw', os: 'android', bundle_id: 'com.a' }];
+            return { code: 200 };
+        },
+        '/sdk/network/placement/index': () => page(placements),
+        '/sdk/network/placement/add': ({ data }) => {
+            writes.push(['placement/add', data]);
+            placements = [{ id: 'p1', placement_id: data.placement_id, network_app_id: 'na1' }];
+            return { code: 200 };
+        },
+        '/sdk/config/detail': () => ({ code: 200, result: { id: '10', supply_placement_id: 'sp1' } }),
+        '/sdk/integration/index': () => page([{ id: 'i1' }]),
+        '/sdk/integration/detail/list': () => ({ code: 200, result: [channel] }),
+        '/sdk/integration/placement/add/index': () => page([{ id: 'p1', integration: ['c2s'] }]),
+        '/sdk/integration/placement/add': ({ data }) => {
+            writes.push(['bind', data]);
+            channel = { ...channel, cohort_placement_list: [{ network_placement_id: 'p1' }] };
+            return { code: 200 };
+        }
+    });
+    ctx.readConfigDetail = (id) => ctx.request('sdk', '/sdk/config/detail', { params: { id } });
+    const planned = [{ kind: 'network', label: '集成位置', status: 'change' }];
+    const result = await executeConfig(ctx, group, config, planned);
+    assert.equal(result.status, 'success');
+
+    const appAdd = writes.find(([kind]) => kind === 'app/add')[1];
+    assert.equal(appAdd.supply_app_id, '3');
+    assert.equal(appAdd.os, 'android');
+    assert.equal(appAdd.bundle_id, 'com.a');
+    assert.equal(appAdd.name, 'App');
+
+    const placementAdd = writes.find(([kind]) => kind === 'placement/add')[1];
+    assert.equal(placementAdd.placement_id, 'App-home-id');
+    assert.equal(placementAdd.name, 'App-home-name');
+    assert.equal(placementAdd.network_app_id, 'na1');
+
+    const bind = writes.find(([kind]) => kind === 'bind')[1];
+    assert.equal(bind.integration_id, 'i1');
+    assert.equal(bind.integration_channel_id, 'c1');
+    assert.deepEqual(bind.network_placement_list, [{ network_placement_id: 'p1', integration: 'c2s' }]);
 });
 
 test('only interfaces a config lacks are added, and the addition is read back', async () => {
@@ -389,15 +542,20 @@ test('an expired login stops the pre-check and the remaining operations of a con
     const group = { module: { templateId: '7', fields: groupFields }, resources: [], interfaces: [] };
     await assert.rejects(planConfig(ctx, group, config), (error) => error.auth === true);
 
-    const replaced = [];
-    const core = { allRows: async () => [{ resource_id: 1, status: 'active' }], replace: async () => { replaced.push(1); return {}; } };
-    const second = makeCtx({ '/system/module_config/detail': () => { throw authError; } }, core);
-    const rule = { channel: 'resource', source: { id: 1 }, target: { id: 2 } };
-    const result = await executeConfig(second.ctx, { ...group, resources: [rule] }, config,
-        [{ kind: 'module', label: '模组字段', status: 'change' }, { kind: 'resource', label: '辅料', status: 'change' }]);
+    const added = [];
+    const core = {
+        allRows: async () => [],
+        replace: async () => { added.push(1); return {}; }
+    };
+    const second = makeCtx({
+        '/sdk/config/resource/add/duplication': () => { throw authError; }
+    }, core);
+    const rule = { channel: 'resource', resource: 'banner', remark: '', targetId: '2', target: { id: 2 } };
+    const result = await executeConfig(second.ctx, { module: null, resources: [rule], interfaces: [] }, config,
+        [{ kind: 'resource', label: '辅料', status: 'change' }]);
     assert.equal(result.status, 'failed');
     assert.equal(result.details.length, 1);
-    assert.equal(replaced.length, 0);
+    assert.equal(added.length, 0);
 });
 
 function sdkAside() {
@@ -418,9 +576,9 @@ test('the entries are added once to the SDK menu section and removed when switch
     assert.equal(ensureMenu(store), true);
     assert.equal(ensureMenu(store), true);
     const sdk = aside[2].children;
-    assert.deepEqual(sdk.slice(-2).map((item) => [item.path, item.title, item.enable, item.isEle, item.service, item[MENU_MARK]]),
-        PAGES.map((page) => [page.path, page.title, true, true, 'cms', true]));
-    assert.equal(sdk.length, 4);
+    assert.deepEqual(sdk.slice(-1).map((item) => [item.path, item.title, item.enable, item.isEle, item.service, item[MENU_MARK]]),
+        PAGES.slice(0, 1).map((page) => [page.path, page.title, true, true, 'cms', true]));
+    assert.equal(sdk.length, 3);
     ensurePool(store);
     ensurePool(store);
     assert.deepEqual(store.state.d2admin.page.pool.map((entry) => entry.name), ['dashboard', ...PAGES.map((page) => page.name)]);
@@ -462,7 +620,7 @@ function fakeRouter() {
 
 test('the pages are registered inside the CMS layout without re-resolving the current page', () => {
     const router = fakeRouter();
-    const components = { groups: { name: 'g' }, network: { name: 'n' } };
+    const components = { groups: { name: 'g' } };
     assert.equal(ensureRoutes(router, components), true);
     assert.equal(router.added.length, 1);
     assert.equal(router.cmsAdded.length, 0, 'router.addRoutes would navigate, so only the matcher is used');
@@ -478,7 +636,7 @@ test('the pages are registered inside the CMS layout without re-resolving the cu
 
 test('when the CMS rebuilds its routes the tool routes are added first, so a tool page never resolves to nothing', () => {
     const router = fakeRouter();
-    const components = { groups: {}, network: {} };
+    const components = { groups: {} };
     let enabled = true;
     patchAddRoutes(router, () => enabled, components);
     patchAddRoutes(router, () => enabled, components);
@@ -500,7 +658,7 @@ test('when the CMS rebuilds its routes the tool routes are added first, so a too
 
 test('a path visit is redirected by name before the CMS guard can send it to login', () => {
     const router = fakeRouter();
-    const components = { groups: { name: 'g' }, network: { name: 'n' } };
+    const components = { groups: { name: 'g' } };
     const cmsGuard = () => {};
     router.beforeEach(cmsGuard);
     let enabled = true;
@@ -514,21 +672,21 @@ test('a path visit is redirected by name before the CMS guard can send it to log
     assert.equal(visit({ path: PAGES[0].path, name: PAGES[0].name }), undefined);
     assert.equal(visit({ path: '/sdk/config/overview', name: 'x' }), undefined);
     enabled = false;
-    assert.equal(visit({ path: PAGES[1].path, name: '404' }), undefined);
+    assert.equal(visit({ path: PAGES[0].path, name: '404' }), undefined);
 });
 
 test('a reload on a tool page leaves the 404 page once the routes exist', () => {
     const router = fakeRouter();
-    const components = { groups: {}, network: {} };
+    const components = { groups: {} };
     const attempts = new Map();
-    router.currentRoute = { path: PAGES[1].path, name: '404', query: {}, hash: '', fullPath: PAGES[1].path };
+    router.currentRoute = { path: PAGES[0].path, name: '404', query: {}, hash: '', fullPath: PAGES[0].path };
     fixCurrentRoute(router, components, attempts);
-    assert.deepEqual(router.replaced, [{ name: PAGES[1].name, query: {}, hash: '' }]);
+    assert.deepEqual(router.replaced, [{ name: PAGES[0].name, query: {}, hash: '' }]);
     fixCurrentRoute(router, components, attempts);
     fixCurrentRoute(router, components, attempts);
     fixCurrentRoute(router, components, attempts);
     assert.equal(router.replaced.length, 3, 'retries are limited');
-    router.currentRoute = { path: PAGES[1].path, name: PAGES[1].name, fullPath: PAGES[1].path };
+    router.currentRoute = { path: PAGES[0].path, name: PAGES[0].name, fullPath: PAGES[0].path };
     fixCurrentRoute(router, components, new Map());
     assert.equal(router.replaced.length, 3);
 });
@@ -564,14 +722,14 @@ test('boot waits for the CMS app, then adds the menu, routes and tab entries, an
     assert.equal(router.beforeHooks.length, 1);
     assert.equal(router.addRoutes[MENU_MARK], true, 'the CMS route rebuild is wrapped');
     assert.equal(subscribers.length, 1);
-    assert.equal(aside[2].children.filter((item) => item[MENU_MARK]).length, 2);
-    assert.equal(store.state.d2admin.page.pool.length, 2);
+    assert.equal(aside[2].children.filter((item) => item[MENU_MARK]).length, 1);
+    assert.equal(store.state.d2admin.page.pool.length, 1);
     assert.equal(appended.filter((node) => node.id === 'apicmob-sdk-group-tools-style').length, 1);
     assert.deepEqual(listeners.sort(), ['beforeunload', 'storage']);
 
     store.state.d2admin.menu.aside = sdkAside();
     subscribers[0]({ type: 'd2admin/menu/asideSet' });
-    assert.equal(store.state.d2admin.menu.aside[2].children.filter((item) => item[MENU_MARK]).length, 2, 'a rebuilt menu gets the entries back');
+    assert.equal(store.state.d2admin.menu.aside[2].children.filter((item) => item[MENU_MARK]).length, 1, 'a rebuilt menu gets the entries back');
 
     tick();
     assert.equal(router.beforeHooks.length, 1, 'the guard is installed once');

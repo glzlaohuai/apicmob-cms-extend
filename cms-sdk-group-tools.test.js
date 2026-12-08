@@ -6,7 +6,8 @@ const tools = require('./src/features/sdk-group-tools');
 
 const {
     STORAGE_KEY, PAGES, MENU_MARK, createRequest, readAll, mapLimit, buildFieldTree, uiValueOf, defaultUiValue,
-    serializeValue, displayValue, applyFieldChanges, toSaveShape, normalizeGroup, loadGroups, saveGroups, summarizeGroup,
+    serializeValue, displayValue, applyFieldChanges, toSaveShape, fillPresets, emptyMandatory,
+    normalizeGroup, loadGroups, saveGroups, summarizeGroup,
     normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable, findSdkMenu, ensureMenu,
     removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute, boot
 } = tools;
@@ -445,25 +446,42 @@ test('集成位置 pre-check skips apps without a system or bundle id', async ()
     ] };
     const group = { module: null, resources: [], interfaces: [], networkConfig };
     const { ctx } = makeCtx({
+        '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
         '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: '' }])
     });
+    ctx.supplyId = 's1';
     const planned = await planConfig(ctx, group, config);
     assert.deepEqual(planned.map((op) => [op.kind, op.status]), [['network', 'skip']]);
     assert.match(planned[0].message, /缺少系统或包名/);
 });
 
-test('集成位置 execution creates the network app and placement with app prefixes, then binds it', async () => {
+test('集成位置 creates an internal private placement and integration, activates the network placement, then binds', async () => {
     const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
         { key: 't1', nameTemplate: 'home-name', namePrefix: true, placementIdTemplate: 'home-id', placementIdPrefix: true,
-            separator: '-', typeId: 'ty', width: 320, height: 50 }
+            separator: '-', typeId: 'ty', typeName: 'Native', typeCode: 'native', width: 320, height: 50 }
     ] };
     const group = { module: null, resources: [], interfaces: [], networkConfig };
     let netApps = [];
     let placements = [];
+    let sspPlacements = [];
+    let integrations = [];
     let channel = { id: 'c1', cohort_id: '', cohort_placement_list: [] };
     const writes = [];
     const { ctx } = makeCtx({
+        '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
         '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: 'com.a' }]),
+        '/sdk/network/placement/type/all': () => page([{ id: 'ty', name: 'Native', type: 'native' }]),
+        '/ssp/publisher/placement/type/all': () => page([{ id: 'sspty', name: 'Native', type: 'native' }]),
+        '/ssp/publisher/placement/index': () => page(sspPlacements),
+        '/ssp/publisher/placement/add': ({ data }) => {
+            writes.push(['ssp/add', data]);
+            sspPlacements = [{ id: 'sp1', placement_id: data.placement_id, publisher_app_id: '3' }];
+            return { code: 200 };
+        },
+        '/ssp/publisher/placement/setSettlementMode': ({ data }) => { writes.push(['ssp/mode', data]); return { code: 200 }; },
+        '/ssp/publisher/placement/settlement/add': ({ data }) => { writes.push(['ssp/settlement', data]); return { code: 200 }; },
+        '/ssp/publisher/placement/status/update': ({ data }) => { writes.push(['ssp/status', data]); return { code: 200 }; },
+        '/ssp/publisher/placement/sync': ({ data }) => { writes.push(['ssp/sync', data]); return { code: 200 }; },
         '/sdk/network/app/all': () => page(netApps),
         '/sdk/network/app/add': ({ data }) => {
             writes.push(['app/add', data]);
@@ -473,11 +491,20 @@ test('集成位置 execution creates the network app and placement with app pref
         '/sdk/network/placement/index': () => page(placements),
         '/sdk/network/placement/add': ({ data }) => {
             writes.push(['placement/add', data]);
-            placements = [{ id: 'p1', placement_id: data.placement_id, network_app_id: 'na1' }];
+            placements = [{ id: 'p1', placement_id: data.placement_id, network_app_id: 'na1', status: 'suspend' }];
             return { code: 200 };
         },
-        '/sdk/config/detail': () => ({ code: 200, result: { id: '10', supply_placement_id: 'sp1' } }),
-        '/sdk/integration/index': () => page([{ id: 'i1' }]),
+        '/sdk/network/placement/status/update': ({ data }) => {
+            writes.push(['placement/status', data]);
+            placements = placements.map((row) => ({ ...row, status: 'active' }));
+            return { code: 200 };
+        },
+        '/sdk/integration/index': () => page(integrations),
+        '/sdk/integration/add': ({ data }) => {
+            writes.push(['integration/add', data]);
+            integrations = [{ id: 'i1', supply_placement_id: 'sp1' }];
+            return { code: 200 };
+        },
         '/sdk/integration/detail/list': () => ({ code: 200, result: [channel] }),
         '/sdk/integration/placement/add/index': () => page([{ id: 'p1', integration: ['c2s'] }]),
         '/sdk/integration/placement/add': ({ data }) => {
@@ -486,26 +513,72 @@ test('集成位置 execution creates the network app and placement with app pref
             return { code: 200 };
         }
     });
-    ctx.readConfigDetail = (id) => ctx.request('sdk', '/sdk/config/detail', { params: { id } });
-    const planned = [{ kind: 'network', label: '集成位置', status: 'change' }];
-    const result = await executeConfig(ctx, group, config, planned);
+    ctx.supplyId = 's1';
+    ctx.loadSspPlacements = async () => sspPlacements;
+    ctx.loadIntegrations = async (appId, placementId) => integrations.filter((row) => String(row.supply_placement_id) === String(placementId));
+
+    const result = await executeConfig(ctx, group, config, [{ kind: 'network', label: '集成位置', status: 'change' }]);
     assert.equal(result.status, 'success');
 
-    const appAdd = writes.find(([kind]) => kind === 'app/add')[1];
-    assert.equal(appAdd.supply_app_id, '3');
-    assert.equal(appAdd.os, 'android');
-    assert.equal(appAdd.bundle_id, 'com.a');
-    assert.equal(appAdd.name, 'App');
+    const sspAdd = writes.find(([kind]) => kind === 'ssp/add')[1];
+    assert.equal(sspAdd.placement_id, 'App-home-id');
+    assert.equal(sspAdd.name, 'App-home-name');
+    assert.equal(sspAdd.private, 1);
+    assert.equal(sspAdd.publisher_id, 'pub1');
+    assert.equal(sspAdd.publisher_app_id, '3');
+    assert.equal(sspAdd.placement_type_id, 'sspty');
+
+    const settlement = writes.find(([kind]) => kind === 'ssp/settlement')[1];
+    assert.equal(settlement.settle, 0);
+    assert.equal(settlement.unit, 2);
+
+    const integrationAdd = writes.find(([kind]) => kind === 'integration/add')[1];
+    assert.deepEqual(integrationAdd.supply_placement_id, ['sp1']);
 
     const placementAdd = writes.find(([kind]) => kind === 'placement/add')[1];
     assert.equal(placementAdd.placement_id, 'App-home-id');
     assert.equal(placementAdd.name, 'App-home-name');
     assert.equal(placementAdd.network_app_id, 'na1');
 
+    const activation = writes.find(([kind]) => kind === 'placement/status')[1];
+    assert.equal(activation.id, 'p1');
+    assert.equal(activation.status, 'active');
+
     const bind = writes.find(([kind]) => kind === 'bind')[1];
     assert.equal(bind.integration_id, 'i1');
     assert.equal(bind.integration_channel_id, 'c1');
     assert.deepEqual(bind.network_placement_list, [{ network_placement_id: 'p1', integration: 'c2s' }]);
+});
+
+test('template presets fill only empty values like the module edit page', () => {
+    const nodes = [
+        { type: 'object', children: [
+            { type: 'select', field_value: '', preset: 'a,b' },
+            { type: 'number', field_value: '', preset: '3' },
+            { type: 'range', field_value: '', preset: '5-10' },
+            { type: 'switch', field_value: '', preset: '1', optional_value: 0 },
+            { type: 'string', field_value: 'keep', preset: 'x' },
+            { type: 'string', field_value: '', preset: 'y', optional_value: 1 }
+        ] },
+        { type: 'object_array', children_object_array: [[{ type: 'number_array', field_value: '', preset: '1,2' }]] }
+    ];
+    assert.equal(fillPresets(nodes), 5);
+    assert.equal(nodes[0].children[0].field_value, 'a');
+    assert.equal(nodes[0].children[1].field_value, '3');
+    assert.equal(nodes[0].children[2].field_value, '5,10');
+    assert.equal(nodes[0].children[3].field_value, '1');
+    assert.equal(nodes[0].children[4].field_value, 'keep');
+    assert.equal(nodes[0].children[5].field_value, '');
+    assert.equal(nodes[1].children_object_array[0][0].field_value, '1,2');
+});
+
+test('a rebuild names mandatory template fields that would be saved empty', () => {
+    const nodes = [
+        { type: 'string', field_value: '', preset: '', mandatory: 1, name: '必填' },
+        { type: 'string', field_value: '', mandatory: 1, name: '已关可选项', optional_value: 1 },
+        { type: 'string', field_value: 'x', mandatory: 1, name: '有值' }
+    ];
+    assert.deepEqual(emptyMandatory(nodes), ['必填']);
 });
 
 test('only interfaces a config lacks are added, and the addition is read back', async () => {

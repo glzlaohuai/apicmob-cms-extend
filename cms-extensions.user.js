@@ -6524,7 +6524,9 @@ function createSdkGroupTools() {
 
     function createRequest(win, getCmsVersion, onAuthFailure) {
         return async (service, path, { params, data, timeout = 20000 } = {}) => {
-            const base = service === 'cms' ? 'https://cmsapi.apicmob.com' : 'https://cms-sdk-api.apicmob.com';
+            const base = service === 'cms' ? 'https://cmsapi.apicmob.com'
+                : service === 'ssp' ? 'https://cms-ssp-api.apicmob.com'
+                    : 'https://cms-sdk-api.apicmob.com';
             const url = new URL(base + '/api/cms2' + path);
             Object.entries(params || {}).forEach(([key, value]) => {
                 if (value !== undefined && value !== null) url.searchParams.set(key, value);
@@ -6814,6 +6816,76 @@ function createSdkGroupTools() {
         return '';
     }
 
+    // The module edit page fills every empty value from its template preset when it loads; a module created from a
+    // template therefore saves its presets. The server rejects the raw empty tree (参数错误), so a rebuilt module
+    // must be filled the same way before it is saved.
+    function presetValue(field) {
+        const preset = text(field && field.preset);
+        if (!preset) return '';
+        const parse = (value) => { const number = Number.parseFloat(value); return Number.isNaN(number) ? '' : String(number); };
+        switch (field.type) {
+        case 'single_select':
+        case 'select': return preset.split(',')[0];
+        case 'string':
+        case 'text':
+        case 'string_array': return preset;
+        case 'number':
+        case 'switch': return parse(preset);
+        case 'range': {
+            const parts = preset.split('-').map(parse);
+            return parts.length === 2 && parts.every(Boolean) ? parts.join(',') : '';
+        }
+        case 'number_array': {
+            const parts = preset.split(',').map(parse);
+            return parts.every(Boolean) ? parts.join(',') : '';
+        }
+        default: return '';
+        }
+    }
+
+    // Fills only empty values; switched-off optional fields and inactive fields are left alone, like the page.
+    function fillPresets(nodes, blocked = false) {
+        let filled = 0;
+        (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+            if (!node || !node.type) return;
+            const disabled = blocked || (typeof node.status === 'string' && node.status !== '' && node.status !== 'active')
+                || Number(node.optional_value) === 1;
+            if (node.type === 'object') {
+                filled += fillPresets(node.children, disabled);
+                return;
+            }
+            if (node.type === 'object_array') {
+                (Array.isArray(node.children_object_array) ? node.children_object_array : [])
+                    .forEach((row) => { filled += fillPresets(row, disabled); });
+                return;
+            }
+            if (disabled) return;
+            if (node.field_value != null && String(node.field_value) !== '') return;
+            const value = presetValue(node);
+            if (value === '') return;
+            node.field_value = value;
+            filled++;
+        });
+        return filled;
+    }
+
+    const emptyMandatory = (nodes, blocked = false, out = []) => {
+        (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+            if (!node || !node.type) return;
+            const disabled = blocked || (typeof node.status === 'string' && node.status !== '' && node.status !== 'active')
+                || Number(node.optional_value) === 1;
+            if (node.type === 'object') { emptyMandatory(node.children, disabled, out); return; }
+            if (node.type === 'object_array') {
+                (Array.isArray(node.children_object_array) ? node.children_object_array : [])
+                    .forEach((row) => emptyMandatory(row, disabled, out));
+                return;
+            }
+            if (disabled || Number(node.mandatory) !== 1) return;
+            if (node.field_value == null || String(node.field_value) === '') out.push(text(node.name) || text(node.export));
+        });
+        return out;
+    };
+
     // The same shape the module edit page sends to module_config/update: objects keep `children`,
     // object_arrays keep only their rows, and neither keeps its row template.
     function toSaveShape(nodes) {
@@ -6865,6 +6937,7 @@ function createSdkGroupTools() {
                 separator: text(item.separator) || '-',
                 typeId: id(item.typeId),
                 typeName: text(item.typeName),
+                typeCode: text(item.typeCode),
                 width: Number(item.width) || 0,
                 height: Number(item.height) || 0
             }));
@@ -7039,6 +7112,13 @@ function createSdkGroupTools() {
             if (applied.blocked.length) {
                 throw new Error('新模板中缺少功能组字段：' + applied.blocked.map(describeReport).join('；') + '，未保存');
             }
+            // A template-created module has empty values; the server rejects saving them, so the empty ones are
+            // filled from the template presets exactly as the module edit page does on load.
+            const presetCount = fillPresets(applied.fieldList);
+            const mandatoryEmpty = emptyMandatory(applied.fieldList);
+            if (mandatoryEmpty.length) {
+                throw new Error('模板必填字段没有值（也没有预设值），服务端会拒绝保存：' + mandatoryEmpty.join('、') + '，未保存');
+            }
             await ctx.request('cms', '/system/module_config/update', { data: {
                 id: newModuleId, name: moduleName, field_list: toSaveShape(applied.fieldList), link_id: config.id
             } });
@@ -7051,7 +7131,8 @@ function createSdkGroupTools() {
                 throw writtenFailure(`模组已重建并保存，但回读后仍有 ${verifyResult.count || verifyResult.blocked.length} 处与目标值不一致，请到配置中核对`);
             }
             const lost = dropped || typeChanged ? `，丢弃 ${dropped} 个字段、${typeChanged} 个类型不一致字段` : '';
-            return { status: 'success', message: `已按新模板重建模组并迁移原值${lost}` };
+            const presets = presetCount ? `，空字段按模板预设值填写 ${presetCount} 个` : '';
+            return { status: 'success', message: `已按新模板重建模组并迁移原值${lost}${presets}` };
         } catch (error) {
             const state = unbound
                 ? (newModuleId ? '旧模组已解绑，新模组已创建' : '旧模组已解绑，新模组尚未确认创建')
@@ -7180,9 +7261,29 @@ function createSdkGroupTools() {
         }));
     }
 
-    // Reads what executing this config would find: its supply app, network app, placements and integration.
+    const typeValues = (row) => [row && row.name, row && row.type, row && row.value, row && row.placement_type_type]
+        .map((value) => text(value).toLowerCase()).filter(Boolean);
+
+    function readSspPlacements(ctx, publisherId, appId) {
+        return readAll(ctx.request, 'ssp', '/ssp/publisher/placement/index',
+            { publisher_id: publisherId, publisher_app_id: appId });
+    }
+
+    async function readIntegrations(ctx, supplyId, appId, supplyPlacementId) {
+        return listOf(await ctx.request('sdk', '/sdk/integration/index', { params: {
+            supply_id: id(supplyId), supply_app_id: id(appId), supply_placement_id: id(supplyPlacementId)
+        } }));
+    }
+
+    // 集成位置 hangs on an internal private supply placement (价格 0); its internal id is what the
+    // integration endpoints use, while the public placement id is what the network placement shares.
     async function readNetworkState(ctx, networkConfig, config) {
         if (!id(networkConfig.networkId)) throw new Error('功能组没有选择联盟');
+        const supplies = listOf(await ctx.request('sdk', '/sdk/supply/all'));
+        const supply = supplies.find((item) => id(item.id) === id(ctx.supplyId)) || null;
+        if (!supply) throw new Error('未找到当前媒体，无法配置内部广告位和集成');
+        const publisherId = text(supply.publisher_id);
+        if (!publisherId) throw new Error('当前媒体缺少 publisher_id，无法创建内部广告位');
         const apps = listOf(await ctx.request('sdk', '/sdk/supply/app/all'));
         const supplyApp = apps.find((item) => id(item.id) === id(config.appId)) || null;
         if (!supplyApp) throw new Error('未找到配置所属的 SDK 应用');
@@ -7192,23 +7293,23 @@ function createSdkGroupTools() {
         const appName = text(supplyApp.name) || config.appName || `应用 ${config.appId}`;
         const networkApps = listOf(await ctx.request('sdk', '/sdk/network/app/all', { params: { network_id: networkConfig.networkId } }));
         const networkApp = networkApps.find((item) => id(item.supply_app_id) === id(config.appId)) || null;
-        const existing = networkApp
+        const networkPlacements = networkApp
             ? await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
                 { network_id: networkConfig.networkId, network_app_id: networkApp.id, keyword: '' })
             : [];
-        const configBody = await ctx.readConfigDetail(config.id);
-        const supplyPlacementId = id(configBody && configBody.result && configBody.result.supply_placement_id);
-        let integration = null;
-        if (supplyPlacementId) {
-            const integrations = listOf(await ctx.request('sdk', '/sdk/integration/index',
-                { params: { supply_app_id: id(config.appId), supply_placement_id: supplyPlacementId } }));
-            if (integrations.length === 1) integration = integrations[0];
+        const supplyPlacements = await ctx.loadSspPlacements(publisherId, id(config.appId));
+        const placements = [];
+        for (const { tpl, name, placementId } of networkNames(networkConfig, appName)) {
+            const supplyPlacement = supplyPlacements.find((row) => text(row.placement_id) === placementId) || null;
+            const integrations = supplyPlacement
+                ? await ctx.loadIntegrations(id(config.appId), id(supplyPlacement.id)) : [];
+            placements.push({
+                tpl, name, placementId, supplyPlacement,
+                integration: integrations.find((row) => id(row.supply_placement_id) === id(supplyPlacement.id)) || null,
+                networkPlacement: networkPlacements.find((row) => text(row.placement_id) === placementId) || null
+            });
         }
-        const placements = networkNames(networkConfig, appName).map(({ tpl, name, placementId }) => ({
-            tpl, name, placementId,
-            existing: existing.find((row) => text(row.placement_id) === placementId) || null
-        }));
-        return { supplyApp, appName, networkApp, placements, supplyPlacementId, integration };
+        return { supplyApp, supply, publisherId, appName, networkApp, placements };
     }
 
     async function readDefaultChannel(ctx, integration) {
@@ -7220,25 +7321,53 @@ function createSdkGroupTools() {
     const boundNetworkIds = (channel) => new Set(channel && Array.isArray(channel.cohort_placement_list)
         ? channel.cohort_placement_list.map((item) => id(item.network_placement_id)) : []);
 
+    async function resolveSspType(ctx, networkConfig, tpl, publisherId) {
+        const networkTypes = listOf(await ctx.request('sdk', '/sdk/network/placement/type/all',
+            { params: { network_id: networkConfig.networkId } }));
+        const networkType = networkTypes.find((item) => id(item.id) === id(tpl.typeId)) || null;
+        const wanted = [tpl.typeCode, networkType && networkType.type, networkType && networkType.value,
+            networkType && networkType.placement_type_type, tpl.typeName, networkType && networkType.name]
+            .map((value) => text(value).toLowerCase()).filter(Boolean);
+        const sspTypes = listOf(await ctx.request('ssp', '/ssp/publisher/placement/type/all',
+            { params: { publisher_id: publisherId } }));
+        const matches = sspTypes.filter((row) => typeValues(row).some((value) => wanted.includes(value)));
+        if (matches.length !== 1) {
+            const label = tpl.typeName || id(tpl.typeId) || '未知类型';
+            throw new Error(matches.length
+                ? `SSP 中有多个与「${label}」匹配的广告位类型，无法唯一确定`
+                : `SSP 中找不到与「${label}」匹配的广告位类型`);
+        }
+        return matches[0];
+    }
+
     async function planNetworkConfig(ctx, networkConfig, config) {
         const base = { kind: 'network', label: '集成位置' };
         if (!networkConfig || !networkConfig.placements.length) return { ...base, status: 'skip', message: '没有位置模板' };
         const state = await readNetworkState(ctx, networkConfig, config);
         if (state.skip) return { ...base, status: 'skip', message: state.skip };
-        const missing = state.placements.filter((item) => !item.existing);
-        if (!state.integration) {
-            const parts = [state.networkApp ? '' : '创建联盟应用', missing.length ? `创建 ${missing.length} 个联盟位置` : ''].filter(Boolean);
-            if (!parts.length) return { ...base, status: 'skip', message: '未找到对应集成，联盟应用和位置已存在' };
-            return { ...base, status: 'change', message: '将' + parts.join('、') + '；未找到对应集成，不执行绑定' };
+        const counts = { supply: 0, integration: 0, placement: 0, activate: 0, bind: 0 };
+        for (const item of state.placements) {
+            if (!item.supplyPlacement) counts.supply++;
+            if (!item.integration) counts.integration++;
+            if (!item.networkPlacement) counts.placement++;
+            else if (item.networkPlacement.status !== 'active') counts.activate++;
+            let bound = false;
+            if (item.integration && item.networkPlacement) {
+                const channel = await readDefaultChannel(ctx, item.integration);
+                if (!channel) return { ...base, status: 'error', message: `集成没有默认渠道：${item.placementId}` };
+                bound = boundNetworkIds(channel).has(id(item.networkPlacement.id));
+            }
+            if (!bound) counts.bind++;
         }
-        const channel = await readDefaultChannel(ctx, state.integration);
-        if (!channel) return { ...base, status: 'error', message: '集成没有默认渠道，无法绑定联盟位置' };
-        const bound = boundNetworkIds(channel);
-        const unboundExisting = state.placements.filter((item) => item.existing && !bound.has(id(item.existing.id))).length;
-        const bindCount = missing.length + unboundExisting;
-        const parts = [state.networkApp ? '' : '创建联盟应用', missing.length ? `创建 ${missing.length} 个联盟位置` : '',
-            bindCount ? `把 ${bindCount} 个联盟位置加入集成默认渠道` : ''].filter(Boolean);
-        if (!parts.length) return { ...base, status: 'same', message: '联盟应用、联盟位置和集成都已就绪' };
+        const parts = [
+            state.networkApp ? '' : '创建联盟应用 1 个',
+            counts.supply ? `创建内部私有广告位 ${counts.supply} 个（价格 0）` : '',
+            counts.integration ? `创建集成 ${counts.integration} 个` : '',
+            counts.placement ? `创建联盟位置 ${counts.placement} 个` : '',
+            counts.activate ? `启用联盟位置 ${counts.activate} 个` : '',
+            counts.bind ? `加入集成默认渠道 ${counts.bind} 个` : ''
+        ].filter(Boolean);
+        if (!parts.length) return { ...base, status: 'same', message: '内部广告位、集成和联盟位置都已就绪' };
         return { ...base, status: 'change', message: '将' + parts.join('、') };
     }
 
@@ -7259,47 +7388,85 @@ function createSdkGroupTools() {
             if (!networkApp) throw writtenFailure('已提交创建联盟应用，但回读未找到，请刷新核对');
         }
 
-        let channel = null;
-        if (state.integration) {
-            channel = await readDefaultChannel(ctx, state.integration);
-            if (!channel) throw new Error('集成没有默认渠道，无法绑定联盟位置');
-        }
-
         const results = [];
         for (const item of state.placements) {
             const label = item.placementId;
-            let created = false;
+            const notes = [];
             try {
-                let placement = item.existing;
+                // An internal private placement (价格 0) carries the integration.
+                let supplyPlacement = item.supplyPlacement;
+                if (!supplyPlacement) {
+                    const sspType = await resolveSspType(ctx, networkConfig, item.tpl, state.publisherId);
+                    await ctx.request('ssp', '/ssp/publisher/placement/add', { data: {
+                        publisher_id: state.publisherId, placement_id: item.placementId, publisher_app_id: id(config.appId),
+                        placement_type_id: id(sspType.id), placement_type_type: '', name: item.name, unit: null,
+                        actions: '1,3,5', private: 1, settlement: [],
+                        width: Number(item.tpl.width) || 0, height: Number(item.tpl.height) || 0, is_add: true
+                    } });
+                    const afterSupply = await readSspPlacements(ctx, state.publisherId, id(config.appId));
+                    supplyPlacement = afterSupply.find((row) => text(row.placement_id) === item.placementId) || null;
+                    if (!supplyPlacement) throw writtenFailure(`已提交创建内部广告位 ${label}，但回读未找到，请刷新核对`);
+                    await ctx.request('ssp', '/ssp/publisher/placement/setSettlementMode',
+                        { data: { id: id(supplyPlacement.id), unit: 2 } });
+                    await ctx.request('ssp', '/ssp/publisher/placement/settlement/add', { data: {
+                        publisher_placement_id: id(supplyPlacement.id), unit: 2, settle: 0,
+                        settle_min: 0, settle_max: 0, country: 'ALL', valid_from: '', valid_to: ''
+                    } });
+                    await ctx.request('ssp', '/ssp/publisher/placement/status/update',
+                        { data: { id: id(supplyPlacement.id), status: 'active' } });
+                    await ctx.request('ssp', '/ssp/publisher/placement/sync', { data: { id: id(supplyPlacement.id) } });
+                    notes.push('已创建内部私有广告位（价格 0）');
+                }
+
+                let integration = item.integration;
+                if (!integration) {
+                    await ctx.request('sdk', '/sdk/integration/add', { data: {
+                        supply_id: id(ctx.supplyId), supply_app_id: id(config.appId),
+                        supply_placement_id: [id(supplyPlacement.id)]
+                    } });
+                    const afterIntegrations = await readIntegrations(ctx, ctx.supplyId, config.appId, supplyPlacement.id);
+                    integration = afterIntegrations.find((row) => id(row.supply_placement_id) === id(supplyPlacement.id)) || null;
+                    if (!integration) throw writtenFailure(`已提交创建集成 ${label}，但回读未找到，请刷新核对`);
+                    notes.push('已创建集成');
+                }
+
+                let placement = item.networkPlacement;
                 if (!placement) {
                     const before = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
-                        { network_id: networkConfig.networkId, network_app_id: networkApp.id, keyword: '' });
+                        { network_id: networkConfig.networkId, network_app_id: id(networkApp.id), keyword: '' });
                     placement = before.find((row) => text(row.placement_id) === item.placementId) || null;
+                    if (!placement) {
+                        await ctx.request('sdk', '/sdk/network/placement/add', { data: {
+                            placement_id: item.placementId, network_id: networkConfig.networkId,
+                            network_app_id: id(networkApp.id), name: item.name, type: '',
+                            placement_type_id: item.tpl.typeId,
+                            width: Number(item.tpl.width) || 0, height: Number(item.tpl.height) || 0
+                        } });
+                        const after = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
+                            { network_id: networkConfig.networkId, network_app_id: id(networkApp.id), keyword: '' });
+                        placement = after.find((row) => text(row.placement_id) === item.placementId) || null;
+                        if (!placement) throw writtenFailure(`已提交创建联盟位置 ${label}，但回读未找到，请刷新核对`);
+                        notes.push('已创建联盟位置');
+                    }
                 }
-                if (!placement) {
-                    await ctx.request('sdk', '/sdk/network/placement/add', { data: {
-                        placement_id: item.placementId, network_id: networkConfig.networkId, network_app_id: networkApp.id,
-                        name: item.name, type: '', placement_type_id: item.tpl.typeId,
-                        width: Number(item.tpl.width) || 0, height: Number(item.tpl.height) || 0
+                if (placement.status !== 'active') {
+                    await ctx.request('sdk', '/sdk/network/placement/status/update', { data: {
+                        network_id: networkConfig.networkId, network_app_id: id(networkApp.id),
+                        id: id(placement.id), status: 'active'
                     } });
-                    created = true;
-                    const after = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
-                        { network_id: networkConfig.networkId, network_app_id: networkApp.id, keyword: '' });
-                    placement = after.find((row) => text(row.placement_id) === item.placementId) || null;
-                    if (!placement) throw writtenFailure(`已提交创建联盟位置 ${label}，但回读未找到，请刷新核对`);
+                    placement = { ...placement, status: 'active' };
+                    notes.push('已启用联盟位置');
                 }
-                if (!state.integration || !channel) {
-                    results.push({ label, status: created ? 'partial' : 'skip',
-                        message: created ? '已创建联盟位置；未找到对应集成，未绑定' : '未找到对应集成，未绑定' });
-                    continue;
-                }
-                const bound = boundNetworkIds(channel);
-                if (bound.has(id(placement.id))) {
-                    results.push({ label, status: 'same', message: '已在集成默认渠道中' });
+
+                const channel = await readDefaultChannel(ctx, integration);
+                if (!channel) throw new Error('集成没有默认渠道，无法绑定联盟位置');
+                if (boundNetworkIds(channel).has(id(placement.id))) {
+                    results.push({ label, status: notes.length ? 'partial' : 'same',
+                        message: [...notes, '已在集成默认渠道中'].join('；') });
                     continue;
                 }
                 const candidates = await readAll(ctx.request, 'sdk', '/sdk/integration/placement/add/index', {
-                    integration_id: id(state.integration.id), integration_channel_id: id(channel.id),
+                    integration_id: id(integration.id), integration_channel_id: id(channel.id),
                     supply_app_id: id(config.appId)
                 });
                 const candidate = candidates.find((row) => id(row.id) === id(placement.id));
@@ -7309,24 +7476,25 @@ function createSdkGroupTools() {
                 const adapter = adapters.includes('c2s') ? 'c2s' : adapters.length === 1 ? adapters[0] : '';
                 if (!adapter) throw new Error(`联盟位置 ${label} 没有可唯一选择的集成方式`);
                 await ctx.request('sdk', '/sdk/integration/placement/add', { data: {
-                    integration_id: id(state.integration.id), integration_channel_id: id(channel.id),
+                    integration_id: id(integration.id), integration_channel_id: id(channel.id),
                     network_placement_list: [{ network_placement_id: id(placement.id), integration: adapter }]
                 } });
-                const verify = await ctx.request('sdk', '/sdk/integration/detail/list', { params: { id: id(state.integration.id) } });
+                const verify = await ctx.request('sdk', '/sdk/integration/detail/list', { params: { id: id(integration.id) } });
                 const verifyChannel = Array.isArray(verify && verify.result)
                     ? verify.result.find((row) => id(row.id) === id(channel.id)) : null;
                 if (!boundNetworkIds(verifyChannel).has(id(placement.id))) {
                     throw writtenFailure(`已提交绑定 ${label}，但回读未确认，请刷新核对`);
                 }
-                results.push({ label, status: 'success', message: '已绑定到集成默认渠道' });
+                results.push({ label, status: 'success', message: [...notes, '已加入集成默认渠道'].join('；') });
             } catch (error) {
                 if (error.auth) throw error;
-                results.push({ label, status: 'failed', message: error.message });
+                results.push({ label, status: notes.length ? 'partial' : 'failed',
+                    message: [...notes, error.message].join('；') });
             }
         }
 
         const failed = results.filter((item) => item.status === 'failed').length;
-        const done = results.filter((item) => item.status === 'success').length;
+        const done = results.filter((item) => item.status === 'success' || item.status === 'same').length;
         const partial = results.filter((item) => item.status === 'partial').length;
         const status = failed ? (done || partial ? 'partial' : 'failed') : partial ? 'partial' : done ? 'success' : 'same';
         const message = results.map((item) => `${item.label}：${item.message}`).join('；');
@@ -7619,6 +7787,7 @@ function createSdkGroupTools() {
         .apicmob-gt-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
         .apicmob-gt-footer__info { flex: 1; color: #606266; font-size: 13px; text-align: left; }
         .el-table .apicmob-gt-row--running td { background: #ecf5ff !important; }
+        .el-table .apicmob-gt-row--app td { background: #fafafa !important; }
         .apicmob-gt-block__head { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
         .apicmob-gt-block__title { color: #303133; font-weight: 600; }
         .apicmob-gt-block__head .el-button { margin-left: auto; }
@@ -7830,7 +7999,7 @@ function createSdkGroupTools() {
             </el-table-column>
             <el-table-column label="类型" width="150">
               <template slot-scope="{ row }">
-                <el-select v-model="row.typeId" size="mini" filterable placeholder="类型">
+                <el-select v-model="row.typeId" size="mini" filterable placeholder="类型" @change="value => onPlacementTypePick(row, value)">
                   <el-option v-for="item in editor.typesForEditor" :key="item.id" :label="item.name" :value="String(item.id)" />
                 </el-select>
               </template>
@@ -7912,23 +8081,35 @@ function createSdkGroupTools() {
           </el-form-item>
         </el-form>
         <el-alert v-if="session.configsError" type="error" :title="session.configsError" show-icon :closable="false" class="apicmob-gt-alert" />
-        <el-table :data="visibleConfigs" height="400" size="small" border row-key="key" v-loading="session.configsLoading" element-loading-text="正在读取活跃配置…" :empty-text="session.appIds.length ? '没有活跃配置' : '选择媒体和应用后，这里列出活跃配置'">
+        <el-table :data="configTree" height="400" size="small" border row-key="key" :row-class-name="configRowClass" v-loading="session.configsLoading" element-loading-text="正在读取活跃配置…" :empty-text="session.appIds.length ? '没有活跃配置' : '选择媒体和应用后，这里列出活跃配置'">
           <el-table-column width="48" align="center">
             <template slot="header" slot-scope="scope"><el-checkbox :value="configsAll" :indeterminate="configsSome" :disabled="!visibleConfigs.length" @change="toggleAllConfigs" /></template>
-            <template slot-scope="{ row }"><el-checkbox :value="!!session.selected[row.key]" @change="checked => toggleConfig(row, checked)" /></template>
-          </el-table-column>
-          <el-table-column label="应用" prop="appName" min-width="170" show-overflow-tooltip />
-          <el-table-column label="配置" min-width="230">
             <template slot-scope="{ row }">
-              <div class="apicmob-gt-name">{{ row.name || '未命名配置' }}</div>
-              <div class="apicmob-gt-sub">ID {{ row.id }}</div>
+              <el-checkbox v-if="row.isApp" :value="appAll(row)" :indeterminate="appSome(row)" @change="checked => toggleApp(row, checked)" />
+              <el-checkbox v-else :value="!!session.selected[row.key]" @change="checked => toggleConfig(row, checked)" />
+            </template>
+          </el-table-column>
+          <el-table-column label="应用 / 配置" min-width="320">
+            <template slot-scope="{ row }">
+              <template v-if="row.isApp">
+                <div class="apicmob-gt-name">{{ row.appName || ('应用 ' + row.appId) }}</div>
+                <div class="apicmob-gt-sub">共 {{ row.children.length }} 个活跃配置</div>
+              </template>
+              <template v-else>
+                <div class="apicmob-gt-name">{{ row.name || '未命名配置' }}</div>
+                <div class="apicmob-gt-sub">ID {{ row.id }}<template v-if="row.moduleName"> · {{ row.moduleName }}</template></div>
+              </template>
             </template>
           </el-table-column>
           <el-table-column label="状态" width="80" align="center">
-            <template slot-scope="{ row }"><el-tag size="mini" :type="row.status === 'active' ? 'success' : 'info'">{{ row.status === 'active' ? '启用' : '暂停' }}</el-tag></template>
+            <template slot-scope="{ row }">
+              <el-tag v-if="!row.isApp" size="mini" :type="row.status === 'active' ? 'success' : 'info'">{{ row.status === 'active' ? '启用' : '暂停' }}</el-tag>
+            </template>
           </el-table-column>
-          <el-table-column label="模组" min-width="200" show-overflow-tooltip>
-            <template slot-scope="{ row }">{{ row.moduleName || (row.moduleId ? '模组 ' + row.moduleId : '未绑定') }}</template>
+          <el-table-column label="活跃度" width="150">
+            <template slot-scope="{ row }">
+              <span v-if="!row.isApp" class="apicmob-gt-sub" :title="activityTitle(row)">{{ activityText(row) }}</span>
+            </template>
           </el-table-column>
         </el-table>
         <div class="apicmob-gt-note">只列出类型为“活跃”的配置，不含调试、离线和默认配置{{ excludedText }}。默认勾选启用中的配置。</div>
@@ -8141,6 +8322,18 @@ function createSdkGroupTools() {
                     if (!keyword) return session.configs;
                     return session.configs.filter((row) => [row.name, row.id, row.appName, row.moduleName]
                         .some((value) => String(value ?? '').toLowerCase().includes(keyword)));
+                },
+                // One row per app: the app row aggregates its configs instead of repeating the app per config.
+                configTree() {
+                    const map = new Map();
+                    this.visibleConfigs.forEach((config) => {
+                        const key = 'app:' + config.appId;
+                        if (!map.has(key)) {
+                            map.set(key, { key, isApp: true, appId: config.appId, appName: config.appName, children: [] });
+                        }
+                        map.get(key).children.push(config);
+                    });
+                    return [...map.values()];
                 },
                 selectedCount() { return this.session ? this.session.configs.filter((row) => this.session.selected[row.key]).length : 0; },
                 configsAll() { return this.visibleConfigs.length > 0 && this.visibleConfigs.every((row) => this.session.selected[row.key]); },
@@ -8508,8 +8701,14 @@ function createSdkGroupTools() {
                     this.editor.form.networkConfig.placements.push({
                         key: newGroupId(), nameTemplate: '', placementIdTemplate: '',
                         namePrefix: true, placementIdPrefix: false, separator: '-',
-                        typeId: '', typeName: '', width: 0, height: 0
+                        typeId: '', typeName: '', typeCode: '', width: 0, height: 0
                     });
+                },
+                onPlacementTypePick(row, typeId) {
+                    const type = this.editor.typesForEditor.find((item) => id(item.id) === id(typeId)) || null;
+                    row.typeId = id(typeId);
+                    row.typeName = type ? text(type.name) : '';
+                    row.typeCode = type ? text(type.type || type.value || type.placement_type_type || type.name) : '';
                 },
                 removePlacementTemplate(row) {
                     const placements = this.editor.form.networkConfig.placements;
@@ -8673,10 +8872,14 @@ function createSdkGroupTools() {
                         });
                         // A config keeps the choice made before the app list changed; new ones start checked when enabled.
                         const previous = session.selected;
+                        configs.forEach((config) => {
+                            config.activity = [2, 3].includes(config.type) ? { state: 'loading' } : { state: 'na' };
+                        });
                         session.configs = configs;
                         session.excluded = excluded;
                         session.selected = Object.fromEntries(configs.map((config) => [config.key,
                             config.key in previous ? Boolean(previous[config.key]) : config.status === 'active']));
+                        this.loadActivities(configs, session);
                     } catch (error) {
                         if (generation === session.generation) session.configsError = '读取配置失败：' + error.message;
                     } finally {
@@ -8689,6 +8892,56 @@ function createSdkGroupTools() {
                 toggleAllConfigs(checked) {
                     this.visibleConfigs.forEach((row) => this.toggleConfig(row, checked));
                 },
+                appAll(row) {
+                    return row.children.length > 0 && row.children.every((config) => this.session.selected[config.key]);
+                },
+                appSome(row) {
+                    return !this.appAll(row) && row.children.some((config) => this.session.selected[config.key]);
+                },
+                toggleApp(row, checked) {
+                    row.children.forEach((config) => this.toggleConfig(config, checked));
+                },
+                configRowClass({ row }) { return row.isApp ? 'apicmob-gt-row--app' : ''; },
+                activityText(config) {
+                    const activity = config.activity;
+                    if (!activity || activity.state === 'loading') return [2, 3].includes(config.type) ? '读取中…' : '不适用';
+                    if (activity.state === 'na') return '不适用';
+                    if (activity.state === 'error') return '读取失败';
+                    if (!activity.count) return '无活跃版本';
+                    return `${activity.total}（${activity.count} 个版本）`;
+                },
+                activityTitle(config) {
+                    const activity = config.activity || {};
+                    if (activity.state === 'error') return activity.message;
+                    if (activity.state === 'ok') return `已分配版本中活跃度大于 0 的合计 ${activity.total}`;
+                    return '';
+                },
+                // 活跃度 is the sum of the config's allocated versions' activity, as in the resource reference list.
+                async loadActivities(configs, session) {
+                    const generation = session.generation;
+                    try {
+                        await mapLimit(configs, CONCURRENCY, async (config) => {
+                            if (![2, 3].includes(config.type)) {
+                                config.activity = { state: 'na' };
+                                return;
+                            }
+                            try {
+                                const versions = listOf(await ctx.request('sdk', '/sdk/config/version/select',
+                                    { params: { config_id: config.id } }));
+                                if (versions.some((row) => !Number.isFinite(Number(row.activity)) || row.activity === null
+                                    || row.activity === '')) throw new Error('版本活跃度格式异常');
+                                const active = versions.filter((row) => Number(row.activity) > 0);
+                                config.activity = { state: 'ok', count: active.length,
+                                    total: Math.round(active.reduce((sum, row) => sum + Number(row.activity), 0) * 100) / 100 };
+                            } catch (error) {
+                                if (error.auth) throw error;
+                                config.activity = { state: 'error', message: error.message };
+                            }
+                        }, () => generation !== session.generation || ctx.authFailed());
+                    } catch {
+                        // An expired login is surfaced by the next action.
+                    }
+                },
                 async startPreview() {
                     const session = this.session;
                     const configs = session.configs.filter((config) => session.selected[config.key]);
@@ -8699,6 +8952,7 @@ function createSdkGroupTools() {
                     session.preview = { loading: true, done: 0, total: configs.length, error: '',
                         rows: configs.map((config) => ({ key: config.key, config, ops: [], result: null })) };
                     const preview = session.preview;
+                    ctx.supplyId = id(session.supplyId);
                     ctx.resetAuth();
                     try {
                         if (session.group.module) await ctx.loadTemplates().catch(() => []);
@@ -8737,6 +8991,7 @@ function createSdkGroupTools() {
                     const run = session.run;
                     Object.assign(run, { running: true, stopRequested: false, done: 0, total: rows.length, finished: false, error: '' });
                     session.preview.rows.forEach((row) => { row.result = rows.includes(row) ? { status: 'waiting', message: '', details: [] } : null; });
+                    ctx.supplyId = id(session.supplyId);
                     ctx.resetAuth();
                     try {
                         for (const row of rows) {
@@ -8815,6 +9070,14 @@ function createSdkGroupTools() {
             loadDirectory: () => cached('directory', () => core.allRows(ctx.sdk, '/sdk/resource/index'), 60 * 1000),
             loadInterfaces: () => cached('interfaces', () => readAll(request, 'sdk', '/sdk/router/index', { keyword: '' }), 60 * 1000),
             loadSupplies: () => cached('supplies', async () => listOf(await request('sdk', '/sdk/supply/all'))),
+            // One read per edit/apply session; a missing placement stays missing while the session runs.
+            loadSspPlacements: (publisherId, appId) => cached(`ssp:${publisherId}:${appId}`,
+                () => readAll(request, 'ssp', '/ssp/publisher/placement/index',
+                    { publisher_id: publisherId, publisher_app_id: appId }), 30 * 1000),
+            loadIntegrations: (appId, supplyPlacementId) => cached(`integration:${ctx.supplyId}:${appId}:${supplyPlacementId}`,
+                async () => listOf(await request('sdk', '/sdk/integration/index', { params: {
+                    supply_id: ctx.supplyId, supply_app_id: appId, supply_placement_id: supplyPlacementId
+                } })), 30 * 1000),
             readConfigDetail: (configId) => request('sdk', '/sdk/config/detail', { params: { id: configId } }),
             migrateValues: (oldFieldList, newFieldList) => {
                 if (applyTemplate && typeof applyTemplate.migrateValues === 'function') {
@@ -8886,6 +9149,7 @@ function createSdkGroupTools() {
         createRequest, listOf, readAll, mapLimit,
         segmentOf, buildFieldTree, uiValueOf, defaultUiValue, serializeValue, displayValue,
         locateField, applyFieldChanges, toSaveShape,
+        presetValue, fillPresets, emptyMandatory,
         normalizeGroup, loadGroups, saveGroups, summarizeGroup,
         normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable,
         findSdkMenu, ensureMenu, removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute,

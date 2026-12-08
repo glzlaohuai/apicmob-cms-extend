@@ -1292,8 +1292,11 @@
             <el-switch v-model="rule.enabled" @change="onResourceToggle(rule)" />
             <span class="apicmob-gt-rule__label">{{ rule.label }}</span>
             <template v-if="rule.enabled">
-              <el-input v-model="rule.resource" size="small" clearable placeholder="资源标识" style="width: 180px" @change="onResourceKeyChange(rule)" />
-              <el-input v-model="rule.remark" size="small" clearable placeholder="附加信息，可空" style="width: 150px" @change="onResourceKeyChange(rule)" />
+              <el-select :value="resourceKeyOf(rule)" size="small" filterable placeholder="选择辅料（资源标识 · 附加信息）" :loading="editor.directoryLoading" style="width: 340px" @focus="() => ensureDirectory().catch(() => {})" @change="value => onResourcePick(rule, value)">
+                <el-option v-for="item in keyOptionsFor(rule)" :key="item.key" :label="item.label" :value="item.key">
+                  <div class="apicmob-gt-option"><span>{{ item.resource }}</span><span class="apicmob-gt-option__sub">{{ item.remark || '无附加信息' }}{{ item.count ? ' · ' + item.count + ' 个版本' : '' }}</span></div>
+                </el-option>
+              </el-select>
               <el-select v-model="rule.targetId" size="small" filterable placeholder="目标版本" :loading="editor.directoryLoading" style="width: 280px" @focus="loadResourceOptions(rule)" @change="onTargetPick(rule)">
                 <el-option v-for="item in rule.options" :key="item.id" :label="resourceLabel(item)" :value="String(item.id)">
                   <div class="apicmob-gt-option"><span>{{ versionLabel(item.resource_ver) }}</span><span class="apicmob-gt-option__sub">{{ item.description || '无备注' }}</span></div>
@@ -1572,13 +1575,15 @@
             },
             templates: [], templatesLoading: false, templatesError: '', activeTemplateId: '',
             tree: [], expandedKeys: [], treeLoading: false, treeError: '', treeFilter: '', catalog: {},
-            directoryLoading: false, directoryError: '',
+            directory: [], directoryLoading: false, directoryError: '',
             networksForEditor: [], networksForEditorLoading: false, typesForEditor: [], networkConfigError: ''
         };
     }
 
     const pickResource = (row) => row && ({ id: row.id, resource: row.resource, resource_ver: row.resource_ver,
         remark: row.remark ?? '', description: row.description ?? '', status: row.status });
+    // A 辅料 is chosen by its resource key: 资源标识 + 附加信息.
+    const resourceKeyOf = (rule) => `${text(rule && rule.resource)}\u0000${String((rule && rule.remark) ?? '')}`;
     const pickInterface = (row) => ({ id: row.id, api: text(row.api), route: text(row.route), name: text(row.name),
         domain_group: text(row.domain_group), timeout: row.timeout ?? '' });
 
@@ -1609,6 +1614,20 @@
                 running() { return Boolean(this.session && this.session.run.running); },
                 showErrors() { return this.editor.attempted; },
                 anyResource() { return this.editor.form.resources.some((rule) => rule.enabled); },
+                // Distinct 资源标识 + 附加信息 pairs from the active resource directory, for the picker.
+                resourceKeyOptions() {
+                    const map = new Map();
+                    this.editor.directory.forEach((row) => {
+                        if (!row || row.status !== 'active' || !text(row.resource)) return;
+                        const remark = String(row.remark ?? '');
+                        const key = `${text(row.resource)}\u0000${remark}`;
+                        if (!map.has(key)) map.set(key, { key, resource: text(row.resource), remark, count: 0 });
+                        map.get(key).count++;
+                    });
+                    return [...map.values()]
+                        .map((item) => ({ ...item, label: `${item.resource} · ${item.remark || '无附加信息'}` }))
+                        .sort((a, b) => a.label.localeCompare(b.label));
+                },
                 editorError() {
                     const form = this.editor.form;
                     if (!text(form.name)) return '请填写功能组名称';
@@ -1621,7 +1640,7 @@
                         if (form.fields.some((field) => this.fieldError(field))) return '有字段值不符合要求，请按提示修改';
                     }
                     const rule = form.resources.find((item) => item.enabled && (!text(item.resource) || !id(item.targetId)));
-                    if (rule) return `${rule.label}：请填写资源标识和附加信息，并选择目标版本`;
+                    if (rule) return `${rule.label}：请选择辅料和目标版本`;
                     if (form.interfacesEnabled && !form.interfaces.length) return '请选择要添加的接口';
                     if (form.networkConfigEnabled) {
                         if (!id(form.networkConfig.networkId)) return '集成位置：请选择联盟';
@@ -1810,6 +1829,7 @@
                         await this.loadTree(editor.form.templateId, true);
                     }
                     if (this.anyResource) {
+                        await this.ensureDirectory().catch(() => {});
                         for (const rule of editor.form.resources) {
                             if (rule.enabled) await this.loadResourceOptions(rule);
                         }
@@ -1911,6 +1931,42 @@
                     if (field.missing) return '模板中已没有这个字段，请移除';
                     return serializeValue(field, field.ui).error || '';
                 },
+                resourceKeyOf,
+                // The saved rule stays selectable even if its 辅料 is no longer in the active directory.
+                keyOptionsFor(rule) {
+                    const options = this.resourceKeyOptions;
+                    const key = resourceKeyOf(rule);
+                    if (text(rule.resource) && !options.some((item) => item.key === key)) {
+                        return [{ key, resource: rule.resource, remark: rule.remark || '', count: 0,
+                            label: `${rule.resource} · ${rule.remark || '无附加信息'}` }, ...options];
+                    }
+                    return options;
+                },
+                async ensureDirectory() {
+                    const editor = this.editor;
+                    if (editor.directory.length) return editor.directory;
+                    editor.directoryLoading = true;
+                    editor.directoryError = '';
+                    try {
+                        const rows = await ctx.loadDirectory();
+                        if (editor === this.editor) editor.directory = Array.isArray(rows) ? rows : [];
+                        return editor.directory;
+                    } catch (error) {
+                        if (editor === this.editor) editor.directoryError = '读取辅料目录失败：' + error.message;
+                        throw error;
+                    } finally {
+                        if (editor === this.editor) editor.directoryLoading = false;
+                    }
+                },
+                onResourcePick(rule, key) {
+                    const item = this.keyOptionsFor(rule).find((option) => option.key === key);
+                    rule.resource = item ? item.resource : '';
+                    rule.remark = item ? item.remark : '';
+                    rule.targetId = '';
+                    rule.target = null;
+                    rule.options = [];
+                    if (text(rule.resource)) this.loadResourceOptions(rule);
+                },
                 async loadResourceOptions(rule) {
                     const editor = this.editor;
                     editor.directoryError = '';
@@ -1920,25 +1976,21 @@
                     }
                     editor.directoryLoading = true;
                     try {
-                        const rows = await ctx.loadDirectory();
+                        const rows = editor.directory.length ? editor.directory : await this.ensureDirectory();
                         const options = rows.filter((row) => text(row.resource) === text(rule.resource)
                             && String(row.remark ?? '') === String(rule.remark ?? '') && row.status === 'active');
                         if (rule.target && !options.some((row) => id(row.id) === id(rule.target.id))) options.unshift(rule.target);
                         rule.options = options;
                         if (!options.length) editor.directoryError = `没有符合条件且启用中的辅料版本：${rule.resource}`;
-                    } catch (error) {
-                        editor.directoryError = '读取辅料目录失败：' + error.message;
+                    } catch {
+                        // ensureDirectory has already shown the read failure.
                     } finally {
                         editor.directoryLoading = false;
                     }
                 },
                 onResourceToggle(rule) {
-                    if (rule.enabled) this.loadResourceOptions(rule);
-                },
-                onResourceKeyChange(rule) {
-                    rule.targetId = '';
-                    rule.target = null;
-                    rule.options = [];
+                    if (!rule.enabled) return;
+                    this.ensureDirectory().catch(() => {});
                     if (text(rule.resource)) this.loadResourceOptions(rule);
                 },
                 onTargetPick(rule) {

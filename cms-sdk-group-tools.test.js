@@ -48,6 +48,13 @@ test('requests go to the service host with the page version and flag a rejected 
     await assert.rejects(business('sdk', '/sdk/x'), (error) => !error.auth && /参数错误/.test(error.message));
     const http = createRequest(fakeWin(async () => ({ ok: false, status: 502, json: async () => ({}) })), () => 'v');
     await assert.rejects(http('sdk', '/sdk/x'), /HTTP 502/);
+
+    const empty = () => createRequest(fakeWin(async () => ({ ok: true, status: 200,
+        text: async () => '', json: async () => { throw new SyntaxError('Unexpected end of JSON input'); } })), () => 'v');
+    await assert.rejects(empty()('sdk', '/sdk/x', { data: {} }), /返回的不是有效 JSON/);
+    assert.deepEqual(await empty()('sdk', '/sdk/x', { data: {}, emptyOk: true }), { code: 200, empty: true });
+    const filled = createRequest(fakeWin(async () => ({ ok: true, status: 200, text: async () => '{"code":500,"msg":"不可启用"}' })), () => 'v');
+    await assert.rejects(filled('sdk', '/sdk/x', { data: {}, emptyOk: true }), /不可启用/);
 });
 
 test('lists are read page by page until a short page, the reported count or a page without new rows', async () => {
@@ -582,7 +589,7 @@ test('集成位置 pre-check skips apps without a system or bundle id', async ()
     assert.match(planned[0].message, /缺少系统或包名/);
 });
 
-test('集成位置 creates an internal private placement and integration, activates the network placement, then binds', async () => {
+test('集成位置 creates an internal private placement, prices and binds the network placement, then enables it', async () => {
     const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
         { key: 't1', nameTemplate: 'home-name', namePrefix: true, placementIdTemplate: 'home-id', placementIdPrefix: true,
             separator: '-', typeId: 'ty', typeName: 'Native', typeCode: 'native', width: 320, height: 50 }
@@ -592,6 +599,7 @@ test('集成位置 creates an internal private placement and integration, activa
     let placements = [];
     let sspPlacements = [];
     let integrations = [];
+    let prices = [];
     let channel = { id: 'c1', cohort_id: '', cohort_placement_list: [] };
     const writes = [];
     const { ctx } = makeCtx({
@@ -626,6 +634,12 @@ test('集成位置 creates an internal private placement and integration, activa
         '/sdk/network/placement/status/update': ({ data }) => {
             writes.push(['placement/status', data]);
             placements = placements.map((row) => ({ ...row, status: 'active' }));
+            return { code: 200 };
+        },
+        '/sdk/network/placement/price/index': () => page(prices),
+        '/sdk/network/placement/price/add': ({ data }) => {
+            writes.push(['price/add', data]);
+            prices = [{ id: 'pr1', network_placement_id: data.network_placement_id, country: 'ALL', price: 0, status: 'active' }];
             return { code: 200 };
         },
         '/sdk/integration/index': () => page(integrations),
@@ -670,9 +684,12 @@ test('集成位置 creates an internal private placement and integration, activa
     assert.equal(placementAdd.name, 'App-home-name');
     assert.equal(placementAdd.network_app_id, 'na1');
 
-    const activation = writes.find(([kind]) => kind === 'placement/status')[1];
-    assert.equal(activation.id, 'p1');
-    assert.equal(activation.status, 'active');
+    // A new placement gets the ALL price row at 0, is bound, and only then enabled with the page's body.
+    assert.deepEqual(writes.find(([kind]) => kind === 'price/add')[1], { network_placement_id: 'p1', price: 0, country: 'ALL' });
+    assert.deepEqual(writes.find(([kind]) => kind === 'placement/status')[1], { id: 'p1', status: 'active' });
+    const order = writes.map(([kind]) => kind).filter((kind) => ['placement/add', 'price/add', 'bind', 'placement/status'].includes(kind));
+    assert.deepEqual(order, ['placement/add', 'price/add', 'bind', 'placement/status']);
+    assert.match(result.message, /已设置联盟位置价格 0（全部国家）；已加入集成默认渠道；已启用联盟位置/);
 
     const bind = writes.find(([kind]) => kind === 'bind')[1];
     assert.equal(bind.integration_id, 'i1');
@@ -695,6 +712,7 @@ test('集成位置 adds an integration only for an existing placement without on
         '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: 'com.a' }]),
         '/sdk/network/app/all': () => page([{ id: 'na1', supply_app_id: 3, network_id: 'nw' }]),
         '/sdk/network/placement/index': () => page([{ id: 'p1', placement_id: 'home-id', network_app_id: 'na1', status: 'active' }]),
+        '/sdk/network/placement/price/index': () => page([{ id: 'pr1', network_placement_id: 'p1', country: 'ALL', price: 0 }]),
         '/sdk/integration/index': () => page(added ? [{ id: 'i1', supply_placement_id: 'sp1' }] : []),
         '/sdk/integration/add': ({ data }) => {
             writes.push(['integration/add', data]);
@@ -720,6 +738,45 @@ test('集成位置 adds an integration only for an existing placement without on
     assert.deepEqual(writes[0][1].supply_placement_id, ['sp1']);
     assert.equal(writes[1][1].integration_id, 'i1');
     assert.doesNotMatch(result.message, /补建集成/);
+});
+
+test('集成位置 binds a paused placement first and reports an enable that CMS ignores', async () => {
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
+        { key: 't1', nameTemplate: 'home', namePrefix: false, placementIdTemplate: 'home-id', placementIdPrefix: false,
+            separator: '-', typeId: 'ty', typeName: 'Native', typeCode: 'native', width: 320, height: 50 }
+    ] };
+    const group = { module: null, resources: [], interfaces: [], networkConfig };
+    let channel = { id: 'c1', cohort_id: '', cohort_placement_list: [] };
+    const writes = [];
+    const { ctx } = makeCtx({
+        '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
+        '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: 'com.a' }]),
+        '/sdk/network/app/all': () => page([{ id: 'na1', supply_app_id: 3, network_id: 'nw' }]),
+        // Created by an earlier sync: paused, with the ALL price row at 0.
+        '/sdk/network/placement/index': () => page([{ id: 'p1', placement_id: 'home-id', network_app_id: 'na1', status: 'suspend' }]),
+        '/sdk/network/placement/price/index': () => page([{ id: 'pr1', network_placement_id: 'p1', country: 'ALL', price: 0 }]),
+        '/sdk/integration/detail/list': () => ({ code: 200, result: [channel] }),
+        '/sdk/integration/placement/add/index': () => page([{ id: 'p1', integration: ['c2s'] }]),
+        '/sdk/integration/placement/add': ({ data }) => {
+            writes.push('bind');
+            channel = { ...channel, cohort_placement_list: [{ network_placement_id: data.network_placement_list[0].network_placement_id }] };
+            return { code: 200 };
+        },
+        // CMS answers an empty 200 and leaves the placement paused.
+        '/sdk/network/placement/status/update': () => { writes.push('enable'); return { code: 200, empty: true }; }
+    });
+    ctx.supplyId = 's1';
+    ctx.loadSspPlacements = async () => [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
+    ctx.loadIntegrations = async () => [{ id: 'i1', supply_placement_id: 'sp1' }];
+
+    const planned = await planConfig(ctx, group, config);
+    assert.equal(planned[0].status, 'change');
+    assert.equal(planned[0].message, '将加入集成默认渠道 1 个、再启用联盟位置 1 个');
+
+    const result = await executeConfig(ctx, group, config, [{ kind: 'network', label: '集成位置', status: 'change' }]);
+    assert.deepEqual(writes, ['bind', 'enable']);
+    assert.equal(result.status, 'partial');
+    assert.match(result.message, /已加入集成默认渠道；联盟位置启用未生效（CMS 未受理），请到联盟位置页手动启用并核对/);
 });
 
 test('template presets fill only empty values like the module edit page', () => {

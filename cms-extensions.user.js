@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.5.1
+// @version      1.5.2
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置），提供独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions() {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.5.1';
+    const VERSION = '1.5.2';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -6523,7 +6523,8 @@ function createSdkGroupTools() {
     // ── Requests ──────────────────────────────────────────────────────────
 
     function createRequest(win, getCmsVersion, onAuthFailure) {
-        return async (service, path, { params, data, timeout = 20000 } = {}) => {
+        // emptyOk: an empty 200 is returned as { code: 200, empty: true } for the caller to verify by reading back.
+        return async (service, path, { params, data, timeout = 20000, emptyOk = false } = {}) => {
             const base = service === 'cms' ? 'https://cmsapi.apicmob.com'
                 : service === 'ssp' ? 'https://cms-ssp-api.apicmob.com'
                     : 'https://cms-sdk-api.apicmob.com';
@@ -6559,7 +6560,14 @@ function createSdkGroupTools() {
             if (response.status === 401) throw authError();
             if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）：${path}`);
             let body;
-            try { body = await response.json(); } catch { throw new Error(`返回的不是有效 JSON：${path}`); }
+            if (emptyOk) {
+                let raw = '';
+                try { raw = await response.text(); } catch { raw = ''; }
+                if (!String(raw).trim()) return { code: 200, empty: true };
+                try { body = JSON.parse(raw); } catch { throw new Error(`返回的不是有效 JSON：${path}`); }
+            } else {
+                try { body = await response.json(); } catch { throw new Error(`返回的不是有效 JSON：${path}`); }
+            }
             if (body && body.code === 401) throw authError();
             if (!body || (body.code !== 200 && body.code !== 0)) {
                 throw new Error(`${(body && (body.msg || body.message)) || 'CMS 返回异常'}（${path}）`);
@@ -7407,6 +7415,16 @@ function createSdkGroupTools() {
         });
     }
 
+    function readNetworkPlacements(ctx, networkConfig, networkApp) {
+        return readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
+            { network_id: networkConfig.networkId, network_app_id: id(networkApp.id), keyword: '' });
+    }
+
+    function readPlacementPrices(ctx, placement) {
+        return readAll(ctx.request, 'sdk', '/sdk/network/placement/price/index',
+            { network_placement_id: id(placement.id), keyword: '' });
+    }
+
     // A just-created placement's integration may take a moment to appear, so it is read up to `attempts` times.
     async function findIntegration(ctx, config, supplyPlacement, attempts) {
         const wait = typeof ctx.wait === 'function' ? ctx.wait : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -7489,12 +7507,17 @@ function createSdkGroupTools() {
         if (!networkConfig || !networkConfig.placements.length) return { ...base, status: 'skip', message: '没有位置模板' };
         const state = await readNetworkState(ctx, networkConfig, config);
         if (state.skip) return { ...base, status: 'skip', message: state.skip };
-        const counts = { supply: 0, integration: 0, placement: 0, activate: 0, bind: 0 };
+        const counts = { supply: 0, integration: 0, placement: 0, price: 0, activate: 0, bind: 0 };
         for (const item of state.placements) {
             if (!item.supplyPlacement) counts.supply++;
             else if (!item.integration) counts.integration++;
-            if (!item.networkPlacement) counts.placement++;
-            else if (item.networkPlacement.status !== 'active') counts.activate++;
+            if (!item.networkPlacement) {
+                counts.placement++;
+                counts.activate++;
+            } else {
+                if (!(await readPlacementPrices(ctx, item.networkPlacement)).length) counts.price++;
+                if (item.networkPlacement.status !== 'active') counts.activate++;
+            }
             let bound = false;
             if (item.integration && item.networkPlacement) {
                 const channel = await readDefaultChannel(ctx, item.integration);
@@ -7507,9 +7530,10 @@ function createSdkGroupTools() {
             state.networkApp ? '' : '创建联盟应用 1 个',
             counts.supply ? `创建内部私有广告位 ${counts.supply} 个（价格 0，CMS 随之生成集成）` : '',
             counts.integration ? `补建集成 ${counts.integration} 个` : '',
-            counts.placement ? `创建联盟位置 ${counts.placement} 个` : '',
-            counts.activate ? `启用联盟位置 ${counts.activate} 个` : '',
-            counts.bind ? `加入集成默认渠道 ${counts.bind} 个` : ''
+            counts.placement ? `创建联盟位置 ${counts.placement} 个（价格 0）` : '',
+            counts.price ? `为 ${counts.price} 个联盟位置设置价格 0` : '',
+            counts.bind ? `加入集成默认渠道 ${counts.bind} 个` : '',
+            counts.activate ? `再启用联盟位置 ${counts.activate} 个` : ''
         ].filter(Boolean);
         if (!parts.length) return { ...base, status: 'same', message: '内部广告位、集成和联盟位置都已就绪' };
         return { ...base, status: 'change', message: '将' + parts.join('、') };
@@ -7594,9 +7618,8 @@ function createSdkGroupTools() {
 
                 let placement = item.networkPlacement;
                 if (!placement) {
-                    const before = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
-                        { network_id: networkConfig.networkId, network_app_id: id(networkApp.id), keyword: '' });
-                    placement = before.find((row) => text(row.placement_id) === item.placementId) || null;
+                    placement = (await readNetworkPlacements(ctx, networkConfig, networkApp))
+                        .find((row) => text(row.placement_id) === item.placementId) || null;
                     if (!placement) {
                         await ctx.request('sdk', '/sdk/network/placement/add', { data: {
                             placement_id: item.placementId, network_id: networkConfig.networkId,
@@ -7604,50 +7627,67 @@ function createSdkGroupTools() {
                             placement_type_id: item.tpl.typeId,
                             width: Number(item.tpl.width) || 0, height: Number(item.tpl.height) || 0
                         } });
-                        const after = await readAll(ctx.request, 'sdk', '/sdk/network/placement/index',
-                            { network_id: networkConfig.networkId, network_app_id: id(networkApp.id), keyword: '' });
-                        placement = after.find((row) => text(row.placement_id) === item.placementId) || null;
+                        placement = (await readNetworkPlacements(ctx, networkConfig, networkApp))
+                            .find((row) => text(row.placement_id) === item.placementId) || null;
                         if (!placement) throw writtenFailure(`已提交创建联盟位置 ${label}，但回读未找到，请刷新核对`);
                         notes.push('已创建联盟位置');
                     }
                 }
-                if (placement.status !== 'active') {
-                    await ctx.request('sdk', '/sdk/network/placement/status/update', { data: {
-                        network_id: networkConfig.networkId, network_app_id: id(networkApp.id),
-                        id: id(placement.id), status: 'active'
+
+                // A network placement without a price row cannot be enabled (CMS answers an empty 200 and ignores it).
+                // Every enabled appicdsp placement has one ALL row; a missing one is added at 0, as the price drawer does.
+                if (!(await readPlacementPrices(ctx, placement)).length) {
+                    await ctx.request('sdk', '/sdk/network/placement/price/add', { data: {
+                        network_placement_id: id(placement.id), price: 0, country: 'ALL'
                     } });
-                    placement = { ...placement, status: 'active' };
-                    notes.push('已启用联盟位置');
+                    if (!(await readPlacementPrices(ctx, placement)).some((row) => text(row.country) === 'ALL')) {
+                        throw writtenFailure(`已提交联盟位置 ${label} 的价格，但回读未找到，请到价格设置中核对`);
+                    }
+                    notes.push('已设置联盟位置价格 0（全部国家）');
                 }
 
+                // Bound first: every enabled appicdsp placement is in an integration, and enabling one that is not
+                // in any integration was ignored by CMS.
                 const channel = await readDefaultChannel(ctx, integration);
                 if (!channel) throw new Error('集成没有默认渠道，无法绑定联盟位置');
-                if (boundNetworkIds(channel).has(id(placement.id))) {
-                    results.push({ label, status: notes.length ? 'partial' : 'same',
-                        message: [...notes, '已在集成默认渠道中'].join('；') });
-                    continue;
+                if (!boundNetworkIds(channel).has(id(placement.id))) {
+                    const candidates = await readAll(ctx.request, 'sdk', '/sdk/integration/placement/add/index', {
+                        integration_id: id(integration.id), integration_channel_id: id(channel.id),
+                        supply_app_id: id(config.appId)
+                    });
+                    const candidate = candidates.find((row) => id(row.id) === id(placement.id));
+                    if (!candidate) throw new Error(`联盟位置 ${label} 不在集成候选列表中`);
+                    const adapters = Array.isArray(candidate.integration)
+                        ? candidate.integration.filter((value) => typeof value === 'string' && value) : [];
+                    const adapter = adapters.includes('c2s') ? 'c2s' : adapters.length === 1 ? adapters[0] : '';
+                    if (!adapter) throw new Error(`联盟位置 ${label} 没有可唯一选择的集成方式`);
+                    await ctx.request('sdk', '/sdk/integration/placement/add', { data: {
+                        integration_id: id(integration.id), integration_channel_id: id(channel.id),
+                        network_placement_list: [{ network_placement_id: id(placement.id), integration: adapter }]
+                    } });
+                    const verify = await ctx.request('sdk', '/sdk/integration/detail/list', { params: { id: id(integration.id) } });
+                    const verifyChannel = Array.isArray(verify && verify.result)
+                        ? verify.result.find((row) => id(row.id) === id(channel.id)) : null;
+                    if (!boundNetworkIds(verifyChannel).has(id(placement.id))) {
+                        throw writtenFailure(`已提交绑定 ${label}，但回读未确认，请刷新核对`);
+                    }
+                    notes.push('已加入集成默认渠道');
                 }
-                const candidates = await readAll(ctx.request, 'sdk', '/sdk/integration/placement/add/index', {
-                    integration_id: id(integration.id), integration_channel_id: id(channel.id),
-                    supply_app_id: id(config.appId)
-                });
-                const candidate = candidates.find((row) => id(row.id) === id(placement.id));
-                if (!candidate) throw new Error(`联盟位置 ${label} 不在集成候选列表中`);
-                const adapters = Array.isArray(candidate.integration)
-                    ? candidate.integration.filter((value) => typeof value === 'string' && value) : [];
-                const adapter = adapters.includes('c2s') ? 'c2s' : adapters.length === 1 ? adapters[0] : '';
-                if (!adapter) throw new Error(`联盟位置 ${label} 没有可唯一选择的集成方式`);
-                await ctx.request('sdk', '/sdk/integration/placement/add', { data: {
-                    integration_id: id(integration.id), integration_channel_id: id(channel.id),
-                    network_placement_list: [{ network_placement_id: id(placement.id), integration: adapter }]
-                } });
-                const verify = await ctx.request('sdk', '/sdk/integration/detail/list', { params: { id: id(integration.id) } });
-                const verifyChannel = Array.isArray(verify && verify.result)
-                    ? verify.result.find((row) => id(row.id) === id(channel.id)) : null;
-                if (!boundNetworkIds(verifyChannel).has(id(placement.id))) {
-                    throw writtenFailure(`已提交绑定 ${label}，但回读未确认，请刷新核对`);
+
+                let warning = '';
+                if (placement.status !== 'active') {
+                    // The page posts {id, status}; CMS may answer an empty 200, so the status is read back.
+                    await ctx.request('sdk', '/sdk/network/placement/status/update',
+                        { data: { id: id(placement.id), status: 'active' }, emptyOk: true });
+                    const after = (await readNetworkPlacements(ctx, networkConfig, networkApp))
+                        .find((row) => id(row.id) === id(placement.id)) || null;
+                    if (after && after.status === 'active') notes.push('已启用联盟位置');
+                    else warning = '联盟位置启用未生效（CMS 未受理），请到联盟位置页手动启用并核对';
                 }
-                results.push({ label, status: 'success', message: [...notes, '已加入集成默认渠道'].join('；') });
+
+                if (warning) results.push({ label, status: 'partial', message: [...notes, warning].join('；') });
+                else if (notes.length) results.push({ label, status: 'success', message: notes.join('；') });
+                else results.push({ label, status: 'same', message: '已启用并在集成默认渠道中' });
             } catch (error) {
                 if (error.auth) throw error;
                 results.push({ label, status: notes.length ? 'partial' : 'failed',
@@ -7656,9 +7696,10 @@ function createSdkGroupTools() {
         }
 
         const failed = results.filter((item) => item.status === 'failed').length;
-        const done = results.filter((item) => item.status === 'success' || item.status === 'same').length;
-        const partial = results.filter((item) => item.status === 'partial').length;
-        const status = failed ? (done || partial ? 'partial' : 'failed') : partial ? 'partial' : done ? 'success' : 'same';
+        const partial = results.some((item) => item.status === 'partial');
+        const changed = appCreated || results.some((item) => item.status === 'success');
+        const status = failed ? (failed < results.length ? 'partial' : 'failed')
+            : partial ? 'partial' : changed ? 'success' : 'same';
         const message = results.map((item) => `${item.label}：${item.message}`).join('；');
         return { status, message: (appCreated ? '已创建联盟应用；' : '') + message };
     }

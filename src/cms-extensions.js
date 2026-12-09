@@ -11,7 +11,7 @@
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.5.2';
+    const VERSION = '1.6.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -28,7 +28,7 @@
         Object.freeze({ id: 'sdkResourceDau', name: '引用配置昨日包日活', location: 'SDK / 配置 / 资源 / 引用配置', icon: 'layers', defaultEnabled: false, settingOnly: true }),
         Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' }),
         Object.freeze({ id: 'dspDealBatch', name: 'DSP 广告位批量优选交易', location: 'DSP / 流量管理 / 广告位', icon: 'layers', host: 'cms-dsp.apicmob.com' }),
-        Object.freeze({ id: 'sdkGroupTools', name: 'SDK 功能组', location: 'SDK / 导航 / 功能组（模组字段、辅料、接口、集成位置）', icon: 'layers' })
+        Object.freeze({ id: 'sdkGroupTools', name: 'SDK 功能组', location: 'SDK / 导航 / 功能组（模组字段、辅料、接口、集成位置，可关闭功能）', icon: 'layers' })
     ]);
     // Each CMS site keeps its own localStorage, so a feature belongs to exactly one host.
     const HOSTS = Object.freeze([...new Set(FEATURES.map(({ host = DEFAULT_HOST }) => host))]);

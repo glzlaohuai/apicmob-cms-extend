@@ -621,6 +621,19 @@
         return items;
     }
 
+    // What 关闭功能 does with a 功能组: only its 辅料 and 集成位置 have an "off" state.
+    function summarizeClose(group) {
+        const items = group.resources.map((rule) => ({
+            key: rule.channel, type: 'danger',
+            text: `移除${channelLabel(rule.channel)}：${rule.resource}${rule.remark ? `（${rule.remark}）` : ''} · 所有版本`
+        }));
+        if (group.networkConfig) {
+            items.push({ key: 'network', type: 'danger',
+                text: `关闭集成位置 ${group.networkConfig.placements.length} 个及其联盟位置（${group.networkConfig.networkName || group.networkConfig.networkId}）` });
+        }
+        return items;
+    }
+
     // ── Planning (read-only) and execution ────────────────────────────────
     // ctx: { request(service, path, options), sdk(path, options), core, templateName(id), authFailed() }
 
@@ -971,17 +984,18 @@
 
     // 集成位置 hangs on an internal private supply placement (价格 0); its internal id is what the
     // integration endpoints use, while the public placement id is what the network placement shares.
-    async function readNetworkState(ctx, networkConfig, config) {
+    // Closing only reads what exists, so it does not need the system and bundle id a new network app needs.
+    async function readNetworkState(ctx, networkConfig, config, { close = false } = {}) {
         if (!id(networkConfig.networkId)) throw new Error('功能组没有选择联盟');
         const supplies = listOf(await ctx.request('sdk', '/sdk/supply/all'));
         const supply = supplies.find((item) => id(item.id) === id(ctx.supplyId)) || null;
-        if (!supply) throw new Error('未找到当前媒体，无法配置内部广告位和集成');
+        if (!supply) throw new Error('未找到当前媒体，无法读取内部广告位和集成');
         const publisherId = text(supply.publisher_id);
-        if (!publisherId) throw new Error('当前媒体缺少 publisher_id，无法创建内部广告位');
+        if (!publisherId) throw new Error('当前媒体缺少 publisher_id，无法读取内部广告位');
         const apps = listOf(await ctx.request('sdk', '/sdk/supply/app/all'));
         const supplyApp = apps.find((item) => id(item.id) === id(config.appId)) || null;
         if (!supplyApp) throw new Error('未找到配置所属的 SDK 应用');
-        if (!text(supplyApp.os) || !text(supplyApp.bundle_id)) {
+        if (!close && (!text(supplyApp.os) || !text(supplyApp.bundle_id))) {
             return { supplyApp, skip: '应用缺少系统或包名，无法配置联盟应用' };
         }
         const appName = text(supplyApp.name) || config.appName || `应用 ${config.appId}`;
@@ -1015,6 +1029,36 @@
     const boundNetworkIds = (channel) => new Set(channel && Array.isArray(channel.cohort_placement_list)
         ? channel.cohort_placement_list.map((item) => id(item.network_placement_id)) : []);
 
+    const STATUS_VERBS = Object.freeze({ active: '启用', suspend: '关闭' });
+
+    // Both status endpoints take the page's {id, status} (active / suspend). CMS may answer an empty 200 and change
+    // nothing, so the status is read back; the result says whether CMS took it. A failed read-back is a written failure.
+    async function setPlacementStatus(ctx, networkConfig, networkApp, placement, status) {
+        await ctx.request('sdk', '/sdk/network/placement/status/update',
+            { data: { id: id(placement.id), status }, emptyOk: true });
+        let after;
+        try {
+            after = (await readNetworkPlacements(ctx, networkConfig, networkApp))
+                .find((row) => id(row.id) === id(placement.id)) || null;
+        } catch (error) {
+            throw writtenFailure(`已提交${STATUS_VERBS[status]}联盟位置，但回读失败（${error.message}），请刷新核对`, error);
+        }
+        return Boolean(after && after.status === status);
+    }
+
+    async function setIntegrationStatus(ctx, config, supplyPlacement, integration, status) {
+        await ctx.request('sdk', '/sdk/integration/status/update',
+            { data: { id: id(integration.id), status }, emptyOk: true });
+        let after;
+        try {
+            after = (await readIntegrations(ctx, ctx.supplyId, config.appId, supplyPlacement.id))
+                .find((row) => id(row.id) === id(integration.id)) || null;
+        } catch (error) {
+            throw writtenFailure(`已提交${STATUS_VERBS[status]}集成，但回读失败（${error.message}），请刷新核对`, error);
+        }
+        return Boolean(after && after.status === status);
+    }
+
     async function resolveSspType(ctx, networkConfig, tpl, publisherId) {
         const networkTypes = listOf(await ctx.request('sdk', '/sdk/network/placement/type/all',
             { params: { network_id: networkConfig.networkId } }));
@@ -1039,10 +1083,12 @@
         if (!networkConfig || !networkConfig.placements.length) return { ...base, status: 'skip', message: '没有位置模板' };
         const state = await readNetworkState(ctx, networkConfig, config);
         if (state.skip) return { ...base, status: 'skip', message: state.skip };
-        const counts = { supply: 0, integration: 0, placement: 0, price: 0, activate: 0, bind: 0 };
+        const counts = { supply: 0, integration: 0, placement: 0, price: 0, activate: 0, bind: 0, resume: 0 };
         for (const item of state.placements) {
             if (!item.supplyPlacement) counts.supply++;
             else if (!item.integration) counts.integration++;
+            // A 关闭功能 run pauses the integration; applying the 功能组 again turns it back on.
+            else if (item.integration.status === 'suspend') counts.resume++;
             if (!item.networkPlacement) {
                 counts.placement++;
                 counts.activate++;
@@ -1065,6 +1111,7 @@
             counts.placement ? `创建联盟位置 ${counts.placement} 个（价格 0）` : '',
             counts.price ? `为 ${counts.price} 个联盟位置设置价格 0` : '',
             counts.bind ? `加入集成默认渠道 ${counts.bind} 个` : '',
+            counts.resume ? `启用已暂停的集成 ${counts.resume} 个` : '',
             counts.activate ? `再启用联盟位置 ${counts.activate} 个` : ''
         ].filter(Boolean);
         if (!parts.length) return { ...base, status: 'same', message: '内部广告位、集成和联盟位置都已就绪' };
@@ -1206,23 +1253,27 @@
                     notes.push('已加入集成默认渠道');
                 }
 
-                let warning = '';
-                if (placement.status !== 'active') {
-                    // The page posts {id, status}; CMS may answer an empty 200, so the status is read back.
-                    await ctx.request('sdk', '/sdk/network/placement/status/update',
-                        { data: { id: id(placement.id), status: 'active' }, emptyOk: true });
-                    const after = (await readNetworkPlacements(ctx, networkConfig, networkApp))
-                        .find((row) => id(row.id) === id(placement.id)) || null;
-                    if (after && after.status === 'active') notes.push('已启用联盟位置');
-                    else warning = '联盟位置启用未生效（CMS 未受理），请到联盟位置页手动启用并核对';
+                const warnings = [];
+                // A 关闭功能 run pauses the integration; it is turned on before the placement, the reverse of closing.
+                if (integration.status === 'suspend') {
+                    const resumed = await setIntegrationStatus(ctx, config, supplyPlacement, integration, 'active');
+                    if (resumed) notes.push('已启用集成');
+                    else warnings.push('集成启用未生效，请到集成页手动启用并核对');
                 }
 
+                if (placement.status !== 'active') {
+                    // The page posts {id, status}; CMS may answer an empty 200, so the status is read back.
+                    if (await setPlacementStatus(ctx, networkConfig, networkApp, placement, 'active')) notes.push('已启用联盟位置');
+                    else warnings.push('联盟位置启用未生效（CMS 未受理），请到联盟位置页手动启用并核对');
+                }
+
+                const warning = warnings.join('；');
                 if (warning) results.push({ label, status: 'partial', message: [...notes, warning].join('；') });
                 else if (notes.length) results.push({ label, status: 'success', message: notes.join('；') });
                 else results.push({ label, status: 'same', message: '已启用并在集成默认渠道中' });
             } catch (error) {
                 if (error.auth) throw error;
-                results.push({ label, status: notes.length ? 'partial' : 'failed',
+                results.push({ label, status: notes.length || error.written ? 'partial' : 'failed',
                     message: [...notes, error.message].join('；') });
             }
         }
@@ -1236,7 +1287,142 @@
         return { status, message: (appCreated ? '已创建联盟应用；' : '') + message };
     }
 
-    async function planConfig(ctx, group, config) {
+    // ── 关闭功能: the reverse of applying a 功能组 ─────────────────────────
+    // Closing removes the 辅料 a 功能组 configures and pauses its 集成位置 (联盟位置 first, then the integration).
+    // Nothing is deleted on the 集成位置 side, so applying the 功能组 again turns it back on. Module fields and
+    // interfaces have no "off" value and are left as they are.
+
+    const closable = (group) => Boolean(group && ((Array.isArray(group.resources) && group.resources.length) || group.networkConfig));
+
+    // Applying treats a 辅料 as present when any version with the same 标识 + 附加信息 is bound, so closing removes
+    // every such binding, whatever its version or status.
+    function inspectRemoval(rule, bindings) {
+        const matches = (Array.isArray(bindings) ? bindings : []).filter((row) => row
+            && row.resource_resource === rule.resource
+            && String(row.resource_remark ?? '') === String(rule.remark ?? ''));
+        if (!matches.length) return { status: 'same', matches, message: '配置中没有该辅料' };
+        if (matches.some((row) => !id(row.id))) return { status: 'error', matches, message: '辅料绑定缺少 ID，无法移除' };
+        const versions = matches.map((row) => versionText(row.resource_resource_ver)).join('、');
+        return { status: 'change', matches, versions, message: `将移除 ${matches.length} 个绑定（${versions}）` };
+    }
+
+    async function planResourceRemoval(ctx, rule, config) {
+        const state = inspectRemoval(rule, await readBindings(ctx, rule.channel, config));
+        return { kind: rule.channel, label: channelLabel(rule.channel), status: state.status, message: state.message };
+    }
+
+    // Each binding is removed with the delete the 辅料 tab uses, then the list is read back.
+    async function executeResourceRemoval(ctx, rule, config) {
+        const state = inspectRemoval(rule, await readBindings(ctx, rule.channel, config));
+        if (state.status === 'same') return { status: 'same', message: state.message };
+        if (state.status !== 'change') throw new Error(state.message);
+        let removed = 0;
+        try {
+            for (const row of state.matches) {
+                await ctx.sdk(`/sdk/config/${rule.channel}/delete`, { data: { id: id(row.id) } });
+                removed++;
+            }
+        } catch (error) {
+            if (!removed) throw error;
+            throw writtenFailure(`已移除 ${removed} 个绑定后失败（${error.message}），请到配置中核对`, error);
+        }
+        let after;
+        try {
+            after = await readBindings(ctx, rule.channel, config);
+        } catch (error) {
+            throw writtenFailure(`已提交移除，但回读核对失败（${error.message}），请到配置中核对`, error);
+        }
+        const left = inspectRemoval(rule, after).matches.length;
+        if (left) throw writtenFailure(`已提交移除，但回读仍有 ${left} 个该辅料的绑定，请到配置中核对`);
+        return { status: 'success', message: `已移除 ${removed} 个绑定（${state.versions}）` };
+    }
+
+    // Only the states CMS uses are acted on; anything else is reported rather than guessed.
+    function closeTargets(state) {
+        const targets = [];
+        const unknown = [];
+        state.placements.forEach((item) => {
+            const placement = item.networkPlacement;
+            const integration = item.integration;
+            if (placement && placement.status !== 'suspend' && placement.status !== 'active') {
+                unknown.push(`联盟位置 ${item.placementId} 状态未知（${text(placement.status) || '空'}）`);
+            }
+            if (integration && integration.status !== 'suspend' && integration.status !== 'active') {
+                unknown.push(`集成 ${item.placementId} 状态未知（${text(integration.status) || '空'}）`);
+            }
+            targets.push({ item, placement: Boolean(placement && placement.status === 'active'),
+                integration: Boolean(integration && integration.status === 'active') });
+        });
+        return { targets, unknown };
+    }
+
+    async function planNetworkClose(ctx, networkConfig, config) {
+        const base = { kind: 'network', label: '集成位置' };
+        if (!networkConfig || !networkConfig.placements.length) return { ...base, status: 'skip', message: '没有位置模板' };
+        const state = await readNetworkState(ctx, networkConfig, config, { close: true });
+        const { targets, unknown } = closeTargets(state);
+        if (unknown.length) return { ...base, status: 'error', message: unknown.join('；') };
+        const placements = targets.filter((target) => target.placement).length;
+        const integrations = targets.filter((target) => target.integration).length;
+        const parts = [
+            placements ? `关闭联盟位置 ${placements} 个` : '',
+            integrations ? `关闭集成 ${integrations} 个` : ''
+        ].filter(Boolean);
+        if (parts.length) return { ...base, status: 'change', message: `将${parts.join('、')}（作用于整个应用）` };
+        const found = state.placements.some((item) => item.networkPlacement || item.integration);
+        return { ...base, status: 'same', message: found ? '联盟位置和集成都已关闭' : '应用下没有该集成位置' };
+    }
+
+    async function executeNetworkClose(ctx, networkConfig, config) {
+        const state = await readNetworkState(ctx, networkConfig, config, { close: true });
+        const { targets, unknown } = closeTargets(state);
+        if (unknown.length) throw new Error(unknown.join('；'));
+        const results = [];
+        for (const target of targets) {
+            const { item } = target;
+            const label = item.placementId;
+            const notes = [];
+            const warnings = [];
+            try {
+                // The placement first, so traffic stops at the 联盟位置 even if the integration cannot be closed.
+                if (target.placement) {
+                    if (await setPlacementStatus(ctx, networkConfig, state.networkApp, item.networkPlacement, 'suspend')) {
+                        notes.push('已关闭联盟位置');
+                    } else {
+                        warnings.push('联盟位置关闭未生效（CMS 未受理），请到联盟位置页手动关闭并核对');
+                    }
+                }
+                if (target.integration) {
+                    if (await setIntegrationStatus(ctx, config, item.supplyPlacement, item.integration, 'suspend')) {
+                        notes.push('已关闭集成');
+                    } else {
+                        warnings.push('集成关闭未生效（CMS 未受理），请到集成页手动关闭并核对');
+                    }
+                }
+                if (warnings.length) {
+                    results.push({ label, status: notes.length ? 'partial' : 'failed', message: [...notes, ...warnings].join('；') });
+                } else if (notes.length) {
+                    results.push({ label, status: 'success', message: notes.join('；') });
+                } else {
+                    results.push({ label, status: 'same', message: item.networkPlacement || item.integration ? '已关闭' : '不存在' });
+                }
+            } catch (error) {
+                if (error.auth) throw error;
+                results.push({ label, status: notes.length || error.written ? 'partial' : 'failed',
+                    message: [...notes, error.message].join('；') });
+            }
+        }
+        const failed = results.filter((item) => item.status === 'failed').length;
+        const partial = results.some((item) => item.status === 'partial');
+        const changed = results.some((item) => item.status === 'success');
+        // A failure next to placements that needed nothing is still a failure: nothing was closed.
+        const status = failed ? (changed || partial ? 'partial' : 'failed')
+            : partial ? 'partial' : changed ? 'success' : 'same';
+        return { status, message: results.map((item) => `${item.label}：${item.message}`).join('；') };
+    }
+
+    // mode 'apply' sets up what the 功能组 defines; 'close' removes its 辅料 and closes its 集成位置.
+    async function planConfig(ctx, group, config, mode = 'apply') {
         const ops = [];
         async function plan(kind, label, task) {
             try {
@@ -1245,6 +1431,13 @@
                 if (error.auth) throw error;
                 ops.push({ kind, label, status: 'error', message: error.message });
             }
+        }
+        if (mode === 'close') {
+            for (const rule of group.resources) {
+                await plan(rule.channel, channelLabel(rule.channel), () => planResourceRemoval(ctx, rule, config));
+            }
+            if (group.networkConfig) await plan('network', '集成位置', () => planNetworkClose(ctx, group.networkConfig, config));
+            return ops;
         }
         if (group.module) await plan('module', '模组字段', () => planModule(ctx, group.module, config));
         for (const rule of group.resources) {
@@ -1259,17 +1452,22 @@
 
     // Runs only what the pre-check marked as a change. Each operation reads the config again first;
     // a failure is recorded and the next operation still runs, except when the login has expired.
-    async function executeConfig(ctx, group, config, planned) {
+    async function executeConfig(ctx, group, config, planned, mode = 'apply') {
+        const close = mode === 'close';
         const details = [];
         for (const op of planned) {
             if (op.status !== 'change') continue;
             if (ctx.authFailed()) break;
             try {
                 let outcome;
-                if (op.kind === 'module') outcome = await executeModule(ctx, group.module, config);
+                const rule = group.resources.find((item) => item.channel === op.kind);
+                if (close && op.kind === 'network') outcome = await executeNetworkClose(ctx, group.networkConfig, config);
+                else if (close && rule) outcome = await executeResourceRemoval(ctx, rule, config);
+                else if (close) throw new Error('关闭功能不处理这一项');
+                else if (op.kind === 'module') outcome = await executeModule(ctx, group.module, config);
                 else if (op.kind === 'interfaces') outcome = await executeInterfaces(ctx, group.interfaces, config);
                 else if (op.kind === 'network') outcome = await executeNetworkConfig(ctx, group.networkConfig, config);
-                else outcome = await executeResource(ctx, group.resources.find((rule) => rule.channel === op.kind), config);
+                else outcome = await executeResource(ctx, rule, config);
                 details.push({ kind: op.kind, label: op.label, ...outcome });
             } catch (error) {
                 details.push({ kind: op.kind, label: op.label, status: 'failed', message: error.message,
@@ -1540,7 +1738,7 @@
     <div class="apicmob-gt-head">
       <div>
         <div class="apicmob-gt-head__title">功能组</div>
-        <div class="apicmob-gt-head__desc">把要统一的模组字段、辅料、接口和集成位置保存为功能组；应用时再选择媒体、应用和活跃配置，先预检、再执行。</div>
+        <div class="apicmob-gt-head__desc">把要统一的模组字段、辅料、接口和集成位置保存为功能组；应用时再选择媒体、应用和活跃配置，先预检、再执行。“关闭”按同一功能组反向操作：移除辅料，关闭集成位置及其联盟位置。</div>
       </div>
       <el-button type="primary" size="small" icon="el-icon-plus" @click="openEditor()">新建功能组</el-button>
     </div>
@@ -1564,9 +1762,10 @@
     <el-table-column label="更新时间" width="160">
       <template slot-scope="{ row }">{{ formatTime(row.updatedAt) }}</template>
     </el-table-column>
-    <el-table-column label="操作" width="260" fixed="right">
+    <el-table-column label="操作" width="330" fixed="right">
       <template slot-scope="{ row }">
         <el-button type="primary" size="mini" icon="el-icon-video-play" @click="openApply(row)">应用</el-button>
+        <el-button type="danger" size="mini" plain icon="el-icon-switch-button" :disabled="!closable(row)" :title="closable(row) ? '移除辅料，关闭集成位置及其联盟位置' : '功能组没有辅料或集成位置，没有可关闭的内容'" @click="openApply(row, 'close')">关闭</el-button>
         <el-button size="mini" @click="openEditor(row)">编辑</el-button>
         <el-button size="mini" @click="duplicateGroup(row)">复制</el-button>
         <el-popconfirm title="确定删除这个功能组吗？" confirm-button-text="删除" cancel-button-text="取消" icon="el-icon-warning" icon-color="#f56c6c" @confirm="removeGroup(row)">
@@ -1787,10 +1986,10 @@
     </span>
   </el-dialog>
 
-  <el-dialog :visible="!!session && session.visible" :title="session ? '应用功能组：' + session.group.name : ''" width="1180px" top="4vh" append-to-body :close-on-click-modal="false" :close-on-press-escape="!running" :show-close="!running" :before-close="closeApply" custom-class="apicmob-gt-dialog apicmob-gt-apply">
+  <el-dialog :visible="!!session && session.visible" :title="session ? (session.mode === 'close' ? '关闭功能：' : '应用功能组：') + session.group.name : ''" width="1180px" top="4vh" append-to-body :close-on-click-modal="false" :close-on-press-escape="!running" :show-close="!running" :before-close="closeApply" custom-class="apicmob-gt-dialog apicmob-gt-apply">
     <template v-if="session">
       <div class="apicmob-gt-apply__summary">
-        <el-tag v-for="item in summaryOf(session.group)" :key="item.key" size="small" :type="item.type" effect="plain" disable-transitions>{{ item.text }}</el-tag>
+        <el-tag v-for="item in sessionSummary" :key="item.key" size="small" :type="item.type" effect="plain" disable-transitions>{{ item.text }}</el-tag>
       </div>
       <el-steps :active="session.step" finish-status="success" simple class="apicmob-gt-steps">
         <el-step title="选择配置" icon="el-icon-s-grid" />
@@ -1799,6 +1998,7 @@
       </el-steps>
 
       <div v-show="session.step === 0">
+        <el-alert v-if="session.mode === 'close'" type="warning" show-icon :closable="false" class="apicmob-gt-alert" title="从所选配置中移除功能组的辅料（相同资源标识和附加信息的所有版本）；把集成位置的联盟位置和集成设为暂停，作用于配置所属的整个应用，不删除，重新应用功能组即可再启用。模组字段和接口不变。" />
         <el-form inline size="small" class="apicmob-gt-scope" @submit.native.prevent>
           <el-form-item label="媒体">
             <el-select v-model="session.supplyId" filterable placeholder="选择媒体" :loading="session.suppliesLoading" style="width: 240px" @change="onSupplyChange">
@@ -1934,7 +2134,7 @@
         <template v-else-if="session.step === 1">
           <el-checkbox v-model="session.onlyChanges" :disabled="session.preview.loading">只看需修改</el-checkbox>
           <el-button size="small" :disabled="session.preview.loading" @click="session.step = 0">上一步</el-button>
-          <el-button type="primary" size="small" :disabled="session.preview.loading || !previewStats.change" @click="startRun">开始执行（{{ previewStats.change }}）</el-button>
+          <el-button :type="session.mode === 'close' ? 'danger' : 'primary'" size="small" :disabled="session.preview.loading || !previewStats.change" @click="startRun">{{ session.mode === 'close' ? '开始关闭' : '开始执行' }}（{{ previewStats.change }}）</el-button>
         </template>
         <template v-else>
           <el-button v-if="session.run.running" size="small" type="danger" plain :disabled="session.run.stopRequested" @click="session.run.stopRequested = true">{{ session.run.stopRequested ? '当前配置完成后停止…' : '停止' }}</el-button>
@@ -1973,9 +2173,9 @@
     const pickInterface = (row) => ({ id: row.id, api: text(row.api), route: text(row.route), name: text(row.name),
         domain_group: text(row.domain_group), timeout: row.timeout ?? '' });
 
-    function createSession(group) {
+    function createSession(group, mode = 'apply') {
         return {
-            visible: true, group, step: 0,
+            visible: true, group, mode: mode === 'close' ? 'close' : 'apply', step: 0,
             supplies: [], suppliesLoading: false, supplyId: '',
             apps: [], appsLoading: false, appIds: [],
             configs: [], configsLoading: false, configsError: '', excluded: {}, selected: {}, keyword: '', generation: 0,
@@ -2080,13 +2280,19 @@
                     const parts = Object.keys(excluded).map((label) => `${label} ${excluded[label]} 个`);
                     return parts.length ? `（本次已排除：${parts.join('、')}）` : '';
                 },
+                sessionSummary() {
+                    const session = this.session;
+                    if (!session) return [];
+                    return session.mode === 'close' ? summarizeClose(session.group) : summarizeGroup(session.group);
+                },
                 opColumns() {
                     const group = this.session ? this.session.group : null;
                     if (!group) return [];
+                    const apply = this.session.mode !== 'close';
                     const columns = [];
-                    if (group.module) columns.push({ kind: 'module', label: '模组字段' });
+                    if (apply && group.module) columns.push({ kind: 'module', label: '模组字段' });
                     group.resources.forEach((rule) => columns.push({ kind: rule.channel, label: channelLabel(rule.channel) }));
-                    if (group.interfaces.length) columns.push({ kind: 'interfaces', label: '接口' });
+                    if (apply && group.interfaces.length) columns.push({ kind: 'interfaces', label: '接口' });
                     if (group.networkConfig) columns.push({ kind: 'network', label: '集成位置' });
                     return columns;
                 },
@@ -2109,9 +2315,12 @@
                 },
                 previewTitle() {
                     const stats = this.previewStats;
-                    const parts = [`${stats.change} 个配置需要修改`, `${stats.same} 个无需修改或跳过`];
+                    const close = this.session && this.session.mode === 'close';
+                    const parts = [`${stats.change} 个配置需要${close ? '关闭' : '修改'}`, `${stats.same} 个无需修改或跳过`];
                     if (stats.error) parts.push(`${stats.error} 个无法处理`);
-                    return parts.join('，') + '。展开行可查看每个字段的当前值和目标值。';
+                    return parts.join('，') + (close
+                        ? '。展开行可查看每个配置上要移除的辅料和要关闭的集成位置。'
+                        : '。展开行可查看每个字段的当前值和目标值。');
                 },
                 runCounts() {
                     const counts = { success: 0, failed: 0, partial: 0, same: 0, unrun: 0 };
@@ -2148,6 +2357,7 @@
             },
             methods: {
                 summaryOf: summarizeGroup,
+                closable,
                 versionLabel: versionText,
                 formatTime(value) {
                     if (!value) return '—';
@@ -2554,12 +2764,13 @@
                 },
 
                 // Apply
-                async openApply(group) {
+                async openApply(group, mode = 'apply') {
                     if (this.running) {
                         this.session.visible = true;
                         return;
                     }
-                    this.shared.session = createSession(clone(group));
+                    if (mode === 'close' && !closable(group)) return;
+                    this.shared.session = createSession(clone(group), mode);
                     const session = this.shared.session;
                     session.suppliesLoading = true;
                     try {
@@ -2709,10 +2920,10 @@
                     ctx.supplyId = id(session.supplyId);
                     ctx.resetAuth();
                     try {
-                        if (session.group.module) await ctx.loadTemplates().catch(() => []);
+                        if (session.mode !== 'close' && session.group.module) await ctx.loadTemplates().catch(() => []);
                         await mapLimit(preview.rows, CONCURRENCY, async (row) => {
                             try {
-                                row.ops = await planConfig(ctx, session.group, row.config);
+                                row.ops = await planConfig(ctx, session.group, row.config, session.mode);
                             } catch (error) {
                                 if (error.auth) throw error;
                                 row.ops = [{ kind: 'read', label: '读取', status: 'error', message: error.message }];
@@ -2730,14 +2941,17 @@
                     const rows = session.preview.rows.filter((row) => actionable(row.ops));
                     if (!rows.length || session.run.running) return;
                     const count = (kind) => rows.filter((row) => row.ops.some((op) => op.kind === kind && op.status === 'change')).length;
+                    const close = session.mode === 'close';
                     const parts = [];
-                    if (session.group.module) parts.push(`模组字段 ${count('module')} 个`);
-                    session.group.resources.forEach((rule) => parts.push(`${channelLabel(rule.channel)} ${count(rule.channel)} 个`));
-                    if (session.group.interfaces.length) parts.push(`新增接口 ${count('interfaces')} 个`);
-                    if (session.group.networkConfig) parts.push(`集成位置 ${count('network')} 个`);
+                    if (!close && session.group.module) parts.push(`模组字段 ${count('module')} 个`);
+                    session.group.resources.forEach((rule) => parts.push(`${close ? '移除' : ''}${channelLabel(rule.channel)} ${count(rule.channel)} 个`));
+                    if (!close && session.group.interfaces.length) parts.push(`新增接口 ${count('interfaces')} 个`);
+                    if (session.group.networkConfig) parts.push(`${close ? '关闭' : ''}集成位置 ${count('network')} 个`);
+                    const scope = close ? '集成位置作用于配置所属的整个应用；' : '';
                     try {
-                        await this.$confirm(`将修改 ${rows.length} 个配置（${parts.join('，')}）。按顺序逐个执行，每项写入前重新读取、写入后回读核对；单个配置失败不影响后续配置，也不会自动重试。执行期间请勿关闭页面。`,
-                            '确认执行', { type: 'warning', confirmButtonText: '开始执行', cancelButtonText: '取消' });
+                        await this.$confirm(`将修改 ${rows.length} 个配置（${parts.join('，')}）。按顺序逐个执行，每项写入前重新读取、写入后回读核对；${scope}单个配置失败不影响后续配置，也不会自动重试。执行期间请勿关闭页面。`,
+                            close ? '确认关闭功能' : '确认执行',
+                            { type: 'warning', confirmButtonText: close ? '开始关闭' : '开始执行', cancelButtonText: '取消' });
                     } catch {
                         return;
                     }
@@ -2759,7 +2973,7 @@
                                 if (current && current.scrollIntoView) current.scrollIntoView({ block: 'nearest' });
                             });
                             try {
-                                row.result = await executeConfig(ctx, session.group, row.config, row.ops);
+                                row.result = await executeConfig(ctx, session.group, row.config, row.ops, session.mode);
                             } catch (error) {
                                 row.result = { status: 'failed', message: error.message, details: [] };
                             }
@@ -2774,7 +2988,7 @@
                     }
                     const counts = this.runCounts;
                     const type = counts.failed || counts.unrun ? 'warning' : 'success';
-                    this.$notify({ type, title: '功能组执行结束', message: this.runText, duration: 8000 });
+                    this.$notify({ type, title: session.mode === 'close' ? '关闭功能执行结束' : '功能组执行结束', message: this.runText, duration: 8000 });
                 },
                 closeApply(done) {
                     if (this.running) return;
@@ -2900,8 +3114,8 @@
         segmentOf, buildFieldTree, uiValueOf, defaultUiValue, serializeValue, displayValue,
         locateField, applyFieldChanges, toSaveShape,
         presetValue, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,
-        normalizeGroup, loadGroups, saveGroups, summarizeGroup,
-        normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable,
+        normalizeGroup, loadGroups, saveGroups, summarizeGroup, summarizeClose, closable,
+        normalizeConfig, inspectBindings, inspectRemoval, inspectInterfaces, planConfig, executeConfig, actionable,
         findSdkMenu, ensureMenu, removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute,
         createApp, createGroupsPage, boot
     };

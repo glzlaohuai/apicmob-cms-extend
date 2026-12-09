@@ -7,8 +7,8 @@ const tools = require('./src/features/sdk-group-tools');
 const {
     STORAGE_KEY, PAGES, MENU_MARK, createRequest, readAll, mapLimit, buildFieldTree, uiValueOf, defaultUiValue,
     serializeValue, displayValue, applyFieldChanges, toSaveShape, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,
-    normalizeGroup, loadGroups, saveGroups, summarizeGroup,
-    normalizeConfig, inspectBindings, inspectInterfaces, planConfig, executeConfig, actionable, findSdkMenu, ensureMenu,
+    normalizeGroup, loadGroups, saveGroups, summarizeGroup, summarizeClose, closable,
+    normalizeConfig, inspectBindings, inspectRemoval, inspectInterfaces, planConfig, executeConfig, actionable, findSdkMenu, ensureMenu,
     removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute, boot
 } = tools;
 
@@ -777,6 +777,199 @@ test('集成位置 binds a paused placement first and reports an enable that CMS
     assert.deepEqual(writes, ['bind', 'enable']);
     assert.equal(result.status, 'partial');
     assert.match(result.message, /已加入集成默认渠道；联盟位置启用未生效（CMS 未受理），请到联盟位置页手动启用并核对/);
+});
+
+test('集成位置 turns a paused integration back on before enabling the network placement', async () => {
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
+        { key: 't1', nameTemplate: 'home', namePrefix: false, placementIdTemplate: 'home-id', placementIdPrefix: false,
+            separator: '-', typeId: 'ty', typeName: 'Native', typeCode: 'native', width: 320, height: 50 }
+    ] };
+    const group = { module: null, resources: [], interfaces: [], networkConfig };
+    // The state a 关闭功能 run leaves: bound, priced, both paused.
+    let placement = { id: 'p1', placement_id: 'home-id', network_app_id: 'na1', status: 'suspend' };
+    let integration = { id: 'i1', supply_placement_id: 'sp1', status: 'suspend' };
+    const writes = [];
+    const { ctx } = makeCtx({
+        '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
+        '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: 'com.a' }]),
+        '/sdk/network/app/all': () => page([{ id: 'na1', supply_app_id: 3, network_id: 'nw' }]),
+        '/sdk/network/placement/index': () => page([placement]),
+        '/sdk/network/placement/price/index': () => page([{ id: 'pr1', network_placement_id: 'p1', country: 'ALL', price: 0 }]),
+        '/sdk/integration/index': () => page([integration]),
+        '/sdk/integration/detail/list': () => ({ code: 200, result: [{ id: 'c1', cohort_id: '', cohort_placement_list: [{ network_placement_id: 'p1' }] }] }),
+        '/sdk/integration/status/update': ({ data }) => {
+            writes.push(['integration', data]);
+            integration = { ...integration, status: data.status };
+            return { code: 200, empty: true };
+        },
+        '/sdk/network/placement/status/update': ({ data }) => {
+            writes.push(['placement', data]);
+            placement = { ...placement, status: data.status };
+            return { code: 200, empty: true };
+        }
+    });
+    ctx.supplyId = 's1';
+    ctx.loadSspPlacements = async () => [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
+    ctx.loadIntegrations = async () => [integration];
+
+    const planned = await planConfig(ctx, group, config);
+    assert.equal(planned[0].message, '将启用已暂停的集成 1 个、再启用联盟位置 1 个');
+    const result = await executeConfig(ctx, group, config, planned);
+    assert.equal(result.status, 'success');
+    assert.deepEqual(writes, [['integration', { id: 'i1', status: 'active' }], ['placement', { id: 'p1', status: 'active' }]]);
+    assert.match(result.message, /已启用集成；已启用联盟位置/);
+});
+
+test('关闭功能 applies to 功能组 with 辅料 or 集成位置 and leaves module fields and interfaces alone', () => {
+    const rule = { channel: 'resource', resource: 'banner', remark: 'cn', targetId: '2', target: { id: 2, resource_ver: '02' } };
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [{ key: 't1' }, { key: 't2' }] };
+    assert.equal(closable({ module: { fields: [] }, resources: [], interfaces: [{ id: 1 }], networkConfig: null }), false);
+    assert.equal(closable({ module: null, resources: [rule], interfaces: [], networkConfig: null }), true);
+    assert.equal(closable({ module: null, resources: [], interfaces: [], networkConfig }), true);
+    assert.deepEqual(summarizeClose({ module: { fields: [] }, resources: [rule], interfaces: [{ id: 1 }], networkConfig })
+        .map((item) => item.text), ['移除辅料：banner（cn） · 所有版本', '关闭集成位置 2 个及其联盟位置（DSP）']);
+});
+
+test('关闭功能 removes every binding of the 辅料 key, whatever its version or status, and reads the list back', async () => {
+    const rule = { channel: 'resource2', resource: 'banner', remark: '', targetId: '2', target: { id: 2, resource_ver: '02' } };
+    const other = { id: 'b9', resource_id: 9, resource_resource: 'banner', resource_remark: 'other', resource_resource_ver: '01', status: 'active' };
+    let bindings = [
+        { id: 'b1', resource_id: 1, resource_resource: 'banner', resource_remark: '', resource_resource_ver: '01', status: 'active' },
+        { id: 'b2', resource_id: 2, resource_resource: 'banner', resource_remark: '', resource_resource_ver: '02', status: 'suspend' },
+        other
+    ];
+    assert.equal(inspectRemoval(rule, []).status, 'same');
+    assert.equal(inspectRemoval(rule, [{ resource_resource: 'banner', resource_remark: '' }]).status, 'error');
+
+    const deleted = [];
+    const { ctx } = makeCtx({
+        '/sdk/config/resource2/delete': ({ data }) => {
+            deleted.push(data);
+            bindings = bindings.filter((row) => row.id !== data.id);
+            return { code: 200 };
+        }
+    }, { allRows: async (sdk, path, params) => {
+        assert.equal(path, '/sdk/config/resource2/index');
+        assert.deepEqual(params, { config_id: '10' });
+        return bindings;
+    } });
+    // The module and interfaces have no handlers: touching them would fail the test.
+    const group = { module: { templateId: '7', fields: [] }, resources: [rule], interfaces: [{ id: 1, api: 'x' }], networkConfig: null };
+    const planned = await planConfig(ctx, group, config, 'close');
+    assert.deepEqual(planned.map((op) => [op.kind, op.status, op.message]), [['resource2', 'change', '将移除 2 个绑定（版本 01、版本 02）']]);
+    assert.equal(deleted.length, 0, 'the pre-check only reads');
+
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'success');
+    assert.deepEqual(deleted, [{ id: 'b1' }, { id: 'b2' }]);
+    assert.deepEqual(bindings, [other]);
+    assert.equal(result.message, '辅料2：已移除 2 个绑定（版本 01、版本 02）');
+
+    const again = await planConfig(ctx, group, config, 'close');
+    assert.deepEqual(again.map((op) => op.status), ['same']);
+});
+
+test('关闭功能 reports a 辅料 removal that stops half way or does not read back as written', async () => {
+    const rule = { channel: 'resource', resource: 'banner', remark: '', targetId: '2', target: null };
+    const rows = () => [
+        { id: 'b1', resource_resource: 'banner', resource_remark: '', resource_resource_ver: '01', status: 'active' },
+        { id: 'b2', resource_resource: 'banner', resource_remark: '', resource_resource_ver: '02', status: 'active' }
+    ];
+    const group = { module: null, resources: [rule], interfaces: [], networkConfig: null };
+    const planned = [{ kind: 'resource', label: '辅料', status: 'change' }];
+
+    const { ctx: halfway } = makeCtx({
+        '/sdk/config/resource/delete': ({ data }) => {
+            if (data.id === 'b2') throw new Error('删除失败');
+            return { code: 200 };
+        }
+    }, { allRows: async () => rows() });
+    const stopped = await executeConfig(halfway, group, config, planned, 'close');
+    assert.equal(stopped.status, 'failed');
+    assert.equal(stopped.details[0].written, true);
+    assert.match(stopped.message, /已移除 1 个绑定后失败（删除失败）/);
+
+    const { ctx: ignored } = makeCtx({ '/sdk/config/resource/delete': () => ({ code: 200 }) }, { allRows: async () => rows() });
+    const unchanged = await executeConfig(ignored, group, config, planned, 'close');
+    assert.equal(unchanged.details[0].written, true);
+    assert.match(unchanged.message, /回读仍有 2 个该辅料的绑定/);
+});
+
+function closeFixture({ placementStatus = 'active', integrationStatus = 'active', app = { id: 3, name: 'App', os: 'android', bundle_id: '' },
+    placementTakes = true, integrationTakes = true } = {}) {
+    const networkConfig = { networkId: 'nw', networkName: 'DSP', placements: [
+        { key: 't1', nameTemplate: 'home', namePrefix: false, placementIdTemplate: 'home-id', placementIdPrefix: false,
+            separator: '-', typeId: 'ty', width: 320, height: 50 },
+        { key: 't2', nameTemplate: 'feed', namePrefix: false, placementIdTemplate: 'feed-id', placementIdPrefix: false,
+            separator: '-', typeId: 'ty', width: 320, height: 50 }
+    ] };
+    const state = {
+        placement: { id: 'p1', placement_id: 'home-id', network_app_id: 'na1', status: placementStatus },
+        integration: { id: 'i1', supply_placement_id: 'sp1', status: integrationStatus }
+    };
+    const writes = [];
+    const { ctx } = makeCtx({
+        '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
+        '/sdk/supply/app/all': () => page([app]),
+        '/sdk/network/app/all': () => page([{ id: 'na1', supply_app_id: 3, network_id: 'nw' }]),
+        // An unrelated placement of the same app is never touched.
+        '/sdk/network/placement/index': () => page([state.placement, { id: 'p9', placement_id: 'other', status: 'active' }]),
+        '/sdk/integration/index': ({ params }) => {
+            assert.deepEqual(params.supply_placement_id, 'sp1');
+            return page([state.integration]);
+        },
+        '/sdk/network/placement/status/update': ({ data }) => {
+            writes.push(['placement', data]);
+            if (placementTakes) state.placement = { ...state.placement, status: data.status };
+            return { code: 200, empty: true };
+        },
+        '/sdk/integration/status/update': ({ data }) => {
+            writes.push(['integration', data]);
+            if (integrationTakes) state.integration = { ...state.integration, status: data.status };
+            return { code: 200, empty: true };
+        }
+    });
+    ctx.supplyId = 's1';
+    // feed-id was never set up for this app: nothing to close there.
+    ctx.loadSspPlacements = async () => [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
+    ctx.loadIntegrations = async (appId, supplyPlacementId) => (supplyPlacementId === 'sp1' ? [state.integration] : []);
+    return { ctx, writes, group: { module: null, resources: [], interfaces: [], networkConfig } };
+}
+
+test('关闭功能 closes the 联盟位置 first, then its integration, and reads both back', async () => {
+    // An app without a bundle id cannot get new network apps, but what exists can still be closed.
+    const { ctx, writes, group } = closeFixture();
+    const planned = await planConfig(ctx, group, config, 'close');
+    assert.deepEqual(planned.map((op) => [op.kind, op.status, op.message]),
+        [['network', 'change', '将关闭联盟位置 1 个、关闭集成 1 个（作用于整个应用）']]);
+    assert.equal(writes.length, 0, 'the pre-check only reads');
+
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'success');
+    assert.deepEqual(writes, [['placement', { id: 'p1', status: 'suspend' }], ['integration', { id: 'i1', status: 'suspend' }]]);
+    assert.equal(result.message, '集成位置：home-id：已关闭联盟位置；已关闭集成；feed-id：不存在');
+
+    const again = await planConfig(ctx, group, config, 'close');
+    assert.deepEqual(again.map((op) => [op.status, op.message]), [['same', '联盟位置和集成都已关闭']]);
+});
+
+test('关闭功能 reports a status CMS does not take and refuses unknown states', async () => {
+    const ignored = closeFixture({ integrationTakes: false });
+    const partial = await executeConfig(ignored.ctx, ignored.group, config,
+        [{ kind: 'network', label: '集成位置', status: 'change' }], 'close');
+    assert.equal(partial.status, 'partial');
+    assert.match(partial.message, /已关闭联盟位置；集成关闭未生效（CMS 未受理），请到集成页手动关闭并核对/);
+
+    const refused = closeFixture({ placementTakes: false, integrationStatus: 'suspend' });
+    const failed = await executeConfig(refused.ctx, refused.group, config,
+        [{ kind: 'network', label: '集成位置', status: 'change' }], 'close');
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.message, /联盟位置关闭未生效/);
+
+    const unknown = closeFixture({ placementStatus: 'pending' });
+    const planned = await planConfig(unknown.ctx, unknown.group, config, 'close');
+    assert.deepEqual(planned.map((op) => [op.status, op.message]), [['error', '联盟位置 home-id 状态未知（pending）']]);
+    assert.equal(unknown.writes.length, 0);
 });
 
 test('template presets fill only empty values like the module edit page', () => {

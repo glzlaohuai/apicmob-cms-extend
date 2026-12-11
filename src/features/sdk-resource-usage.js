@@ -8,9 +8,18 @@
     const CHANNELS = [{ key: 'resource', label: '辅料' }, { key: 'resource2', label: '辅料2' }];
     const TYPES = { 1: '调试', 2: '离线', 3: '活跃', 4: '默认' };
     const STATES = { pending: '未执行', running: '执行中', success: '成功', failed: '失败', partial: '部分完成' };
+    const MODES = {
+        replace: { label: '替换为所选资源', target: '选择替换目标', submit: '一键替换', verb: '替换',
+            results: '本次替换结果', done: '所选配置替换完成。',
+            note: '辅料、辅料2 中引用当前资源的位置都替换为所选资源，保留原权重。' },
+        move: { label: '辅料替换为占位，原文件移到辅料2', target: '选择占位文件', submit: '替换为占位并移到辅料2', verb: '处理',
+            results: '本次占位替换结果', done: '所选配置已替换为占位，原文件已移到辅料2。',
+            note: '只处理在辅料中引用当前资源的配置：先把当前资源添加到辅料2，再把辅料中的当前资源替换为所选占位文件，两处都沿用辅料中的原权重。辅料2 已引用当前资源的配置只替换辅料。' }
+    };
     const DIRECTORY = '/sdk/resource/index';
     const id = (value) => String(value ?? '');
     const extra = (value) => value ?? '';
+    const channelLabel = (key) => CHANNELS.find((channel) => channel.key === key).label;
     const isResourcePage = (location) => location.hash.split('?')[0] === '#/sdk/config/resources';
 
     function listOf(response) {
@@ -54,12 +63,13 @@
                         throw new Error('配置列表包含其他 App 的记录。');
                     }
                     for (const config of configs) {
-                        const entry = { app, config, references: [], versions: [], versionState: 'na', issues: [] };
+                        const entry = { app, config, references: [], sameKey: { resource: [], resource2: [] },
+                            versions: [], versionState: 'na', issues: [] };
                         for (const channel of CHANNELS) {
                             try {
-                                const rows = await bindings(read, core, id(config.id), channel.key);
-                                for (const binding of rows.filter((row) => id(row.resource_id) === id(definition.id))) {
-                                    entry.references.push({ channel: channel.key, binding });
+                                for (const binding of await bindings(read, core, id(config.id), channel.key)) {
+                                    if (id(binding.resource_id) === id(definition.id)) entry.references.push({ channel: channel.key, binding });
+                                    else if (binding.resource_resource === definition.resource) entry.sameKey[channel.key].push(binding);
                                 }
                             } catch (error) {
                                 entry.issues.push(`${channel.label}：${error.message}`);
@@ -92,7 +102,19 @@
         return { entries, issues, appsRead: finished, inventoryComplete: false };
     }
 
-    function unavailable(entry, definition) {
+    // Same-key bindings are refused like the replacement itself refuses them: another version in a channel is a 灰度.
+    function moveBlocker(entry) {
+        const primary = entry.references.filter((ref) => ref.channel === 'resource');
+        if (!primary.length) return '辅料中未引用当前资源，无需移动';
+        if (primary.length > 1) return '辅料中重复引用当前资源';
+        if (entry.sameKey?.resource?.length) return '辅料中还有同标识的其他资源，请先处理';
+        if (!entry.references.some((ref) => ref.channel === 'resource2') && entry.sameKey?.resource2?.length) {
+            return '辅料2 已有同标识的其他资源，无法移入';
+        }
+        return '';
+    }
+
+    function unavailable(entry, definition, mode = 'replace') {
         if (entry.issues.length) return entry.issues.join('；');
         if (!TYPES[entry.config.type] || !['active', 'suspend'].includes(entry.config.status)) return '配置类型或状态异常';
         if (definition.status !== 'active') return '原资源未启用';
@@ -100,12 +122,22 @@
             || binding.weight < 0 || binding.weight > 100 || binding.resource_resource !== definition.resource
             || extra(binding.resource_remark) !== extra(definition.remark)
             || binding.resource_resource_ver !== definition.resource_ver)) return '原绑定状态或资源信息不符合替换条件';
-        return '';
+        return mode === 'move' ? moveBlocker(entry) : '';
     }
 
-    async function verifyEntry(request, core, entry, definition, canSubmit) {
+    // Each step writes one channel. Moving adds to 辅料2 before replacing 辅料, so a failure in between never leaves
+    // the config without the current resource; a 辅料2 that already binds it is left untouched.
+    function stepsOf(entry, mode) {
+        if (mode !== 'move') return entry.references.map(({ channel, binding }) => ({ action: 'replace', channel, binding }));
+        const { binding } = entry.references.find((ref) => ref.channel === 'resource');
+        const kept = entry.references.some((ref) => ref.channel === 'resource2');
+        return [...(kept ? [] : [{ action: 'add', channel: 'resource2', weight: binding.weight }]),
+            { action: 'replace', channel: 'resource', binding }];
+    }
+
+    async function verifyEntry(request, core, entry, definition, canSubmit, mode) {
         if (!canSubmit()) throw new Error('页面或功能开关已变化，未执行后续替换。');
-        const reason = unavailable(entry, definition);
+        const reason = unavailable(entry, definition, mode);
         if (reason || !entry.references.length) throw new Error(reason || '配置没有已确认的资源引用。');
         const config = (await request('/sdk/config/detail', { params: { id: id(entry.config.id) } })).result;
         if (!config || id(config.supply_app_id) !== id(entry.app.id)
@@ -121,12 +153,16 @@
         if (!canSubmit()) throw new Error('页面或功能开关已变化，未执行后续替换。');
     }
 
-    async function replaceBatch(request, entries, definition, selected, core, canSubmit, onProgress = () => {}) {
+    // mode 'replace' swaps every reference for the target; mode 'move' puts the target (a placeholder) into 辅料 and
+    // keeps the current resource in 辅料2.
+    async function replaceBatch(request, entries, definition, selected, core, canSubmit, onProgress = () => {}, mode = 'replace') {
         const results = entries.map((entry) => ({ entry, status: 'pending', message: '未执行', completed: [] }));
         let current;
+        let step;
         let started = false;
         const publish = () => onProgress({ results, started });
         try {
+            if (!MODES[mode]) throw new Error('未知的处理方式。');
             if (!results.length) throw new Error('请先勾选配置。');
             if (new Set(entries.map((entry) => id(entry.config.id))).size !== entries.length) throw new Error('配置重复。');
             const directory = await core.allRows(request, DIRECTORY);
@@ -139,43 +175,59 @@
                 current = result;
                 result.message = '预检中';
                 publish();
-                await verifyEntry(request, core, result.entry, definition, canSubmit);
-                for (const ref of result.entry.references) {
-                    await core.prepareReplacement(request, ref.channel, id(result.entry.config.id), ref.binding, selected, directory);
+                await verifyEntry(request, core, result.entry, definition, canSubmit, mode);
+                const configId = id(result.entry.config.id);
+                for (step of stepsOf(result.entry, mode)) {
+                    if (step.action === 'add') await core.prepareAddition(request, step.channel, configId, definition, step.weight, directory);
+                    else await core.prepareReplacement(request, step.channel, configId, step.binding, selected, directory);
                 }
+                step = null;
                 result.message = '预检通过，未执行';
             }
             for (const result of results) {
                 current = result;
-                await verifyEntry(request, core, result.entry, definition, canSubmit);
+                await verifyEntry(request, core, result.entry, definition, canSubmit, mode);
+                const configId = id(result.entry.config.id);
                 const guard = async () => {
                     if (!canSubmit()) throw new Error('页面或功能开关已变化，未执行后续替换。');
-                    const config = (await request('/sdk/config/detail', { params: { id: id(result.entry.config.id) } })).result;
+                    const config = (await request('/sdk/config/detail', { params: { id: configId } })).result;
                     if (!config || JSON.stringify(configFields(config)) !== JSON.stringify(configFields(result.entry.config))) {
                         throw new Error('配置归属、类型或状态已变化。');
                     }
                 };
-                for (const ref of result.entry.references) {
-                    const added = await core.replace(request, ref.channel, id(result.entry.config.id), ref.binding, selected, canSubmit,
-                        (stage) => {
-                            started = true;
-                            result.status = 'running';
-                            result.message = `${CHANNELS.find((channel) => channel.key === ref.channel).label}：${stage}`;
-                            publish();
-                        }, guard);
-                    result.completed.push({ channel: ref.channel, oldBindingId: id(ref.binding.id), newBindingId: id(added.id),
-                        oldResourceId: id(definition.id), newResourceId: id(selected.id), weight: added.weight });
+                const onStage = (stage) => {
+                    started = true;
+                    result.status = 'running';
+                    result.message = `${channelLabel(step.channel)}：${stage}`;
+                    publish();
+                };
+                const steps = stepsOf(result.entry, mode);
+                for (step of steps) {
+                    if (step.action === 'add') {
+                        const added = await core.add(request, step.channel, configId, definition, step.weight, canSubmit, onStage, guard);
+                        result.completed.push({ action: 'add', channel: step.channel, oldBindingId: '', newBindingId: id(added.id),
+                            oldResourceId: '', newResourceId: id(definition.id), weight: added.weight });
+                    } else {
+                        const added = await core.replace(request, step.channel, configId, step.binding, selected, canSubmit, onStage, guard);
+                        result.completed.push({ action: 'replace', channel: step.channel, oldBindingId: id(step.binding.id),
+                            newBindingId: id(added.id), oldResourceId: id(definition.id), newResourceId: id(selected.id),
+                            weight: added.weight });
+                    }
                 }
+                step = null;
                 await guard();
                 result.status = 'success';
-                result.message = '替换成功，原权重已保留';
+                result.message = mode === 'replace' ? '替换成功，原权重已保留'
+                    : steps.some((item) => item.action === 'add') ? '辅料已替换为占位，原文件已移到辅料2，均保留原权重'
+                        : '辅料已替换为占位，原权重已保留；辅料2 原已引用当前资源，未改动';
                 publish();
             }
         } catch (error) {
             current ||= results[0];
             if (current) {
                 current.status = current.completed.length || error.writeStarted ? 'partial' : 'failed';
-                current.message = error.stage ? `${error.stage}阶段：${error.message}` : error.message;
+                current.message = (step ? channelLabel(step.channel) + '：' : '')
+                    + (error.stage ? `${error.stage}阶段：${error.message}` : error.message);
             }
             publish();
             return { results, started, stopped: true, error: error.message };
@@ -214,7 +266,6 @@
                 if (className) element.className = className;
                 return element;
             };
-            const channelLabel = (key) => CHANNELS.find((channel) => channel.key === key).label;
             const versionLabel = (value) => value || '（空版本）';
             const panel = make('dialog', undefined, 'apicmob-dialog apicmob-dialog-wide');
             panel.setAttribute('aria-labelledby', 'apicmob-usage-title');
@@ -235,13 +286,32 @@
             }
             renderSource(displayed);
             const resultArea = make('div', undefined, 'dlg-results');
-            function step(number, title) {
+            const modeBar = make('div', undefined, 'dlg-modes');
+            modeBar.setAttribute('role', 'radiogroup');
+            modeBar.setAttribute('aria-label', '处理方式');
+            modeBar.append(make('span', '处理方式', 'dlg-modes-label'));
+            const modeOptions = {};
+            for (const [key, mode] of Object.entries(MODES)) {
+                const option = make('label', undefined, 'dlg-mode');
+                const input = make('input');
+                input.type = 'radio';
+                input.name = 'apicmob-usage-mode';
+                input.checked = key === 'replace';
+                input.onchange = () => { if (input.checked) setMode(key); };
+                option.append(input, doc.createTextNode(mode.label));
+                modeBar.append(option);
+                modeOptions[key] = { option, input };
+            }
+            const modeNote = make('p', MODES.replace.note, 'dlg-mode-note');
+            modeBar.append(modeNote);
+            function step(number, text) {
                 const bar = make('div', undefined, 'dlg-toolbar');
                 const label = make('h4', undefined, 'dlg-step');
-                label.append(make('span', String(number), 'dlg-step-num'), doc.createTextNode(title));
+                const title = make('span', text);
+                label.append(make('span', String(number), 'dlg-step-num'), title);
                 const meta = make('span', '', 'dlg-meta');
                 bar.append(label, meta);
-                return { bar, meta };
+                return { bar, meta, title };
             }
             function headRow(names) {
                 const row = make('div', undefined, 'dlg-row dlg-row-head');
@@ -264,7 +334,7 @@
             const errors = make('div', undefined, 'dlg-alert');
             const configSection = make('section', undefined, 'dlg-section');
             configSection.append(configStep.bar, refs, errors);
-            const targetStep = step(2, '选择替换目标');
+            const targetStep = step(2, MODES.replace.target);
             function makeFilter(name) {
                 const input = make('input', undefined, 'el-input__inner');
                 input.type = 'search';
@@ -282,7 +352,7 @@
             const targetSection = make('section', undefined, 'dlg-section');
             targetSection.append(targetStep.bar, candidates);
             const body = make('div', undefined, 'dlg-body');
-            body.append(source, resultArea, configSection, targetSection);
+            body.append(source, resultArea, modeBar, configSection, targetSection);
             const status = make('p');
             status.setAttribute('role', 'status');
             const setStatus = (text, tone) => {
@@ -298,19 +368,28 @@
             foot.append(status, actions);
             panel.append(make('style', core.DIALOG_STYLE), head, body, foot);
             const view = { panel, vm, loading: false, busy: false, executed: false, selected: new Set(), entries: [], target: null,
-                candidates: [], visible: 0, generation: 0, dauEnabled: false, dauDate: '', dauResults: new Map(), dauGeneration: 0 };
+                candidates: [], visible: 0, generation: 0, dauEnabled: false, dauDate: '', dauResults: new Map(), dauGeneration: 0,
+                mode: 'replace' };
             state = view;
             const current = () => state === view && panel.open && active() && vm.isActive && !vm._isDestroyed;
             const lock = () => view.loading || view.busy || !current();
+            const blocker = (entry) => unavailable(entry, view.definition, view.mode);
             function controls() {
-                const eligible = view.entries.filter((entry) => !unavailable(entry, view.definition));
+                const eligible = view.entries.filter((entry) => !blocker(entry));
                 selectAll.checked = eligible.length > 0 && eligible.every((entry) => view.selected.has(id(entry.config.id)));
                 selectAll.indeterminate = view.selected.size > 0 && !selectAll.checked;
                 selectAll.disabled = lock() || !eligible.length || view.executed;
                 refresh.disabled = lock();
                 close.disabled = dismiss.disabled = view.busy;
                 remarkFilter.disabled = versionFilter.disabled = lock() || view.executed || !view.candidates.length;
-                submit.textContent = `一键替换（${view.selected.size} 个配置）`;
+                // Moving needs a 辅料 reference; the option stays selectable while chosen so it never shows checked but dead.
+                const movable = view.entries.some((entry) => entry.references.some((ref) => ref.channel === 'resource'));
+                Object.entries(modeOptions).forEach(([key, { input }]) => {
+                    input.checked = key === view.mode;
+                    input.disabled = lock() || view.executed || (key === 'move' && !movable && view.mode !== 'move');
+                });
+                modeOptions.move.option.title = movable || view.loading ? '' : '没有在辅料中引用当前资源的配置';
+                submit.textContent = `${MODES[view.mode].submit}（${view.selected.size} 个配置）`;
                 submit.disabled = lock() || view.executed || !view.target || !view.selected.size;
                 panel.querySelectorAll('input[data-choice]').forEach((input) => {
                     input.disabled = lock() || view.executed || input.dataset.unavailable === 'true';
@@ -322,6 +401,17 @@
                     view.target && `已选 ${versionLabel(view.target.resource_ver)}`].filter(Boolean).join(' · ');
             }
             view.updateControls = controls;
+            function setMode(key) {
+                if (!lock() && !view.executed && MODES[key] && view.mode !== key) {
+                    view.mode = key;
+                    // Keep the configs that the new mode can also process, drop the rest.
+                    view.entries.filter((entry) => blocker(entry)).forEach((entry) => view.selected.delete(id(entry.config.id)));
+                    targetStep.title.textContent = MODES[key].target;
+                    modeNote.textContent = MODES[key].note;
+                    renderRefs();
+                }
+                controls();
+            }
             function syncDau(force = false) {
                 const enabled = Boolean(dau && runtime.isFeatureEnabled?.('sdkResourceDau'));
                 const date = enabled ? dau.yesterday() : '';
@@ -360,7 +450,7 @@
                 headings.push('配置', '类型 / 状态', '引用位置 · 权重', '活跃版本（SDK · 应用 · 活跃度）');
                 refs.replaceChildren(headRow(headings));
                 for (const entry of view.entries) {
-                    const reason = unavailable(entry, view.definition);
+                    const reason = blocker(entry);
                     const row = make('label', undefined, reason ? 'dlg-row is-unavailable' : 'dlg-row');
                     const checkbox = make('input');
                     checkbox.type = 'checkbox';
@@ -405,6 +495,9 @@
                     }
                     row.append(config, kind, locations, versions);
                     if (reason) row.append(make('span', reason, 'dlg-reason'));
+                    else if (view.mode === 'move' && entry.references.some((ref) => ref.channel === 'resource2')) {
+                        row.append(make('span', '辅料2 已引用当前资源：只替换辅料，辅料2 的绑定和权重不变', 'dlg-hint'));
+                    }
                     refs.append(row);
                 }
             }
@@ -439,9 +532,9 @@
                 }
             }
             const TONES = { pending: 'tag', running: 'tag tag-primary', success: 'tag tag-success', failed: 'tag tag-danger', partial: 'tag tag-danger' };
-            function renderResults(outcome) {
+            function renderResults(outcome, mode) {
                 view.executed = true;
-                resultArea.replaceChildren(make('h4', '本次替换结果'));
+                resultArea.replaceChildren(make('h4', MODES[mode].results));
                 for (const result of outcome.results) {
                     const block = make('div', undefined, 'dlg-result');
                     block.append(make('span', STATES[result.status], TONES[result.status]),
@@ -452,8 +545,9 @@
                     if (result.completed.length) {
                         const details = make('details');
                         details.append(make('summary', `绑定明细（${result.completed.length}）`));
-                        for (const ref of result.completed) details.append(make('div',
-                            `${channelLabel(ref.channel)}：${ref.oldBindingId} → ${ref.newBindingId}，权重 ${ref.weight}`));
+                        for (const ref of result.completed) details.append(make('div', ref.action === 'add'
+                            ? `${channelLabel(ref.channel)}：新增 ${ref.newBindingId}，权重 ${ref.weight}`
+                            : `${channelLabel(ref.channel)}：${ref.oldBindingId} → ${ref.newBindingId}，权重 ${ref.weight}`));
                         block.append(details);
                     }
                     resultArea.append(block);
@@ -511,8 +605,7 @@
             selectAll.onchange = () => {
                 const checked = selectAll.checked;
                 view.selected.clear();
-                if (checked) view.entries.filter((entry) => !unavailable(entry, view.definition))
-                    .forEach((entry) => view.selected.add(id(entry.config.id)));
+                if (checked) view.entries.filter((entry) => !blocker(entry)).forEach((entry) => view.selected.add(id(entry.config.id)));
                 renderRefs();
                 controls();
             };
@@ -530,6 +623,7 @@
             });
             submit.onclick = async () => {
                 if (lock() || view.executed || !view.selected.size || !view.target) return;
+                const { mode } = view;
                 view.busy = true;
                 controls();
                 setStatus('正在预检全部勾选配置…', 'loading');
@@ -538,12 +632,14 @@
                     const outcome = await replaceBatch(request, view.entries.filter((entry) => view.selected.has(id(entry.config.id))),
                         view.definition, view.target, core, current, (progress) => {
                             const running = progress.results.find((result) => result.status === 'running');
-                            if (running) setStatus(`正在替换 ${running.entry.app.name} / ${running.entry.config.name}…`, 'loading');
-                            renderResults(progress);
+                            if (running) {
+                                setStatus(`正在${MODES[mode].verb} ${running.entry.app.name} / ${running.entry.config.name}…`, 'loading');
+                            }
+                            renderResults(progress, mode);
                             controls();
-                        });
-                    renderResults(outcome);
-                    setStatus(outcome.stopped ? `批次已停止：${outcome.error}` : '所选配置替换完成。', outcome.stopped ? 'error' : 'success');
+                        }, mode);
+                    renderResults(outcome, mode);
+                    setStatus(outcome.stopped ? `批次已停止：${outcome.error}` : MODES[mode].done, outcome.stopped ? 'error' : 'success');
                     if (outcome.started) {
                         try {
                             const data = await readUsage(request, view.definition, core, () => panel.open);

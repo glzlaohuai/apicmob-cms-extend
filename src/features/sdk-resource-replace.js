@@ -78,6 +78,14 @@
         .apicmob-dialog .dlg-tags { display: flex; flex-wrap: wrap; gap: 4px; }
         .apicmob-dialog .dlg-lines > * { display: block; font-size: 12px; }
         .apicmob-dialog .dlg-reason { grid-column: 2 / -1; color: #c45656; font-size: 12px; }
+        .apicmob-dialog .dlg-hint { grid-column: 2 / -1; color: #909399; font-size: 12px; }
+        .apicmob-dialog .dlg-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin-top: 16px; padding: 10px 12px; border: 1px solid #ebeef5; border-radius: 6px; }
+        .apicmob-dialog .dlg-modes-label { color: #909399; font-size: 12px; }
+        .apicmob-dialog .dlg-mode { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+        .apicmob-dialog .dlg-mode input { margin: 0; accent-color: #409eff; cursor: inherit; }
+        .apicmob-dialog .dlg-mode:has(input:checked) { color: #337ecc; font-weight: 600; }
+        .apicmob-dialog .dlg-mode:has(input:disabled) { color: #a8abb2; cursor: not-allowed; }
+        .apicmob-dialog .dlg-mode-note { flex-basis: 100%; margin: 0; color: #909399; font-size: 12px; }
         .apicmob-dialog .dlg-empty { padding: 32px 12px; color: #909399; text-align: center; }
         .apicmob-dialog .dlg-alert { margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #fef0f0; color: #c45656; font-size: 12px; }
         .apicmob-dialog .dlg-alert:empty, .apicmob-dialog .dlg-results:empty { display: none; }
@@ -157,7 +165,7 @@
         return snapshot(left) === snapshot(right);
     }
 
-    async function prepareReplacement(request, channelKey, configId, displayed, selected, catalog) {
+    function channelApi(request, channelKey, configId) {
         const channel = CHANNELS.find(({ key }) => key === channelKey);
         if (!channel) throw new Error('未知的辅料页签。');
         const base = '/sdk/config/' + channel.key;
@@ -167,23 +175,37 @@
             if (rows.some((row) => id(row.config_id) !== configId)) throw new Error('辅料不属于当前配置。');
             return rows;
         }
-        async function checkCandidate() {
-            // The candidate endpoint can report an unfiltered count; locate the exact ID without trusting it.
-            const seen = new Set();
-            for (let page = 1; page <= 1000; page++) {
-                const response = await request(base + '/add/index', { params: { ...params, page, size: 100 } });
-                const list = response.result?.list;
-                if (!Array.isArray(list)) break;
-                for (const row of list) {
-                    if (!id(row?.id) || seen.has(id(row.id))) throw new Error('候选列表格式或分页异常。');
-                    seen.add(id(row.id));
-                }
-                if (list.some((row) => id(row.id) === id(selected.id)
-                    && matches(row, selected.resource, selected.resource_ver, selected.remark))) return;
-                if (!list.length) break;
+        return { base, params, bindings };
+    }
+
+    // The candidate endpoint can report an unfiltered count; locate the exact ID without trusting it.
+    async function findCandidate(request, base, params, resource, missing) {
+        const seen = new Set();
+        for (let page = 1; page <= 1000; page++) {
+            const response = await request(base + '/add/index', { params: { ...params, page, size: 100 } });
+            const list = response.result?.list;
+            if (!Array.isArray(list)) break;
+            for (const row of list) {
+                if (!id(row?.id) || seen.has(id(row.id))) throw new Error('候选列表格式或分页异常。');
+                seen.add(id(row.id));
             }
-            throw new Error('目标辅料不在当前配置的可添加候选中。');
+            if (list.some((row) => id(row.id) === id(resource.id)
+                && matches(row, resource.resource, resource.resource_ver, resource.remark))) return;
+            if (!list.length) break;
         }
+        throw new Error(missing);
+    }
+
+    async function checkDuplication(request, base, params, resource) {
+        const duplicate = await request(base + '/add/duplication', { data: { ...params, resource_id: [id(resource.id)] } });
+        if (!Array.isArray(duplicate.result?.list) || duplicate.result.list.length) {
+            throw new Error('重复校验未通过，已停止新增。');
+        }
+    }
+
+    async function prepareReplacement(request, channelKey, configId, displayed, selected, catalog) {
+        const { base, params, bindings } = channelApi(request, channelKey, configId);
+        const checkCandidate = () => findCandidate(request, base, params, selected, '目标辅料不在当前配置的可添加候选中。');
         const before = await bindings();
         const source = before.find((row) => id(row.id) === id(displayed.id));
         if (!source || !sameBindings([source], [displayed]) || source.status !== 'active' || !validWeight(source.weight)
@@ -226,13 +248,9 @@
             await write('/delete', { id: id(source.id) }, '删除旧辅料');
             assertBindings(removed, await bindings());
             await checkCandidate();
-            const data = { ...params, resource_id: [id(selected.id)] };
-            const duplicate = await request(base + '/add/duplication', { data });
-            if (!Array.isArray(duplicate.result?.list) || duplicate.result.list.length) {
-                throw new Error('重复校验未通过，已停止新增。');
-            }
+            await checkDuplication(request, base, params, selected);
             assertBindings(removed, await bindings());
-            await write('/add', data, '新增目标辅料');
+            await write('/add', { ...params, resource_id: [id(selected.id)] }, '新增目标辅料');
             const current = await bindings();
             const added = current.find((row) => id(row.resource_id) === id(selected.id));
             if (!added || id(added.id) === id(source.id) || added.resource_resource !== selected.resource
@@ -255,6 +273,63 @@
             } catch { /* The write outcome is unknown until the page can be read. */ }
             const failure = new Error(`替换未完整验证：${error.message}。${summary}。请刷新核对后再处理，未自动重试。`);
             failure.writeStarted = Boolean(stage);
+            failure.stage = stage;
+            throw failure;
+        }
+    }
+
+    // Adding is refused when the channel already binds the same key: a second version there would become a 灰度.
+    async function prepareAddition(request, channelKey, configId, resource, weight, catalog) {
+        const { base, params, bindings } = channelApi(request, channelKey, configId);
+        const before = await bindings();
+        if (!id(resource.id) || !resource.resource || typeof resource.resource_ver !== 'string' || !validWeight(weight)) {
+            throw new Error('资源或权重不符合添加条件。');
+        }
+        if (before.some((row) => id(row.resource_id) === id(resource.id) || row.resource_resource === resource.resource)) {
+            throw new Error('该页签已有同标识的资源，未添加，请刷新后检查。');
+        }
+        const directory = catalog || await allRows(request, DIRECTORY);
+        if (!matches(directory.find((row) => id(row.id) === id(resource.id)), resource.resource,
+            resource.resource_ver, resource.remark)) throw new Error('资源目录已变化，请重新选择。');
+        await findCandidate(request, base, params, resource, '要添加的资源不在当前配置的可添加候选中。');
+        await checkDuplication(request, base, params, resource);
+        return { base, params, before, bindings };
+    }
+
+    // Binds one more resource with the given weight; every other binding of the channel must stay as it was.
+    async function add(request, channelKey, configId, resource, weight, canSubmit, onStage, guard = async () => {}, catalog) {
+        const { base, params, before, bindings } = await prepareAddition(request, channelKey, configId, resource, weight, catalog);
+        await guard();
+        if (!sameBindings(before, await bindings()) || !canSubmit()) throw new Error('配置或页面已变化，未执行添加。');
+        let stage = '';
+        async function write(path, data, nextStage) {
+            stage = nextStage;
+            onStage(stage);
+            await request(base + path, { data });
+        }
+        try {
+            await write('/add', { ...params, resource_id: [id(resource.id)] }, '添加资源');
+            const current = await bindings();
+            const added = current.find((row) => id(row.resource_id) === id(resource.id));
+            if (!added || before.some((row) => id(row.id) === id(added.id)) || added.resource_resource !== resource.resource
+                || remark(added.resource_remark) !== remark(resource.remark)
+                || added.resource_resource_ver !== resource.resource_ver || added.status !== 'active'
+                || !validWeight(added.weight)) throw new Error('未核验到预期的新辅料。');
+            if (!sameBindings(before, current.filter((row) => row !== added))) throw new Error('辅料回读与预期不一致。');
+            if (added.weight !== weight) {
+                await write('/update', { id: id(added.id), weight }, '设置权重');
+                if (!sameBindings([...before, { ...added, weight }], await bindings())) throw new Error('辅料回读与预期不一致。');
+            }
+            return { ...added, weight };
+        } catch (error) {
+            let summary = '未能核对当前列表';
+            try {
+                const bound = (await bindings()).find((row) => id(row.resource_id) === id(resource.id));
+                summary = bound ? `资源已绑定（ID ${id(bound.id)}，权重 ${bound.weight}）` : '资源未绑定';
+            } catch { /* The write outcome is unknown until the page can be read. */ }
+            // The add request was sent, so it may have been applied even when it reported an error.
+            const failure = new Error(`添加未完整验证：${error.message}。${summary}。请刷新核对后再处理，未自动重试。`);
+            failure.writeStarted = true;
             failure.stage = stage;
             throw failure;
         }
@@ -526,5 +601,6 @@
         runtime.watch(sync);
     }
 
-    return { DIALOG_STYLE, routeId, allRows, matchingResources, filterResources, prepareReplacement, sameBindings, createRequest, replace, boot };
+    return { DIALOG_STYLE, routeId, allRows, matchingResources, filterResources, prepareReplacement, prepareAddition,
+        sameBindings, createRequest, replace, add, boot };
 });

@@ -8,6 +8,15 @@ const usage = require('./src/features/sdk-resource-usage');
 const source = { id: 'def-old', resource: 'banner', remark: 'family-A', resource_ver: '', status: 'active' };
 const target = { ...source, id: 'def-new', resource_ver: '01' };
 const envelope = (list, count = list.length) => ({ code: 200, count, result: { list: structuredClone(list) } });
+const bindingOf = (configId, channel, definition, weight = 5) => ({ id: `${configId}-${channel}-${definition.id}`,
+    config_id: configId, resource_id: definition.id, resource_resource: definition.resource, resource_remark: definition.remark,
+    resource_resource_ver: definition.resource_ver, status: 'active', weight });
+const dropSource = (rows, key) => rows.set(key, rows.get(key).filter((row) => row.resource_id !== source.id));
+// config-1 references the current resource only in 辅料, config-3 only in 辅料2; config-2 and config-4 in both.
+const moveSetup = ({ rows }) => {
+    dropSource(rows, 'config-1/resource2');
+    dropSource(rows, 'config-3/resource');
+};
 
 function fixture(options = {}) {
     const apps = [{ id: 'app-1', name: 'App' }, { id: 'app-2', name: 'App' }];
@@ -26,6 +35,7 @@ function fixture(options = {}) {
     const calls = [];
     let serial = 0;
     const definitions = structuredClone([source, target, { ...target, id: 'wrong-extra', remark: 'family-B' }]);
+    options.setup?.({ configs, rows, definitions });
     const request = async (path, { params, data } = {}) => {
         calls.push({ path, params, data });
         if (options.before) await options.before(path, params, data, { configs, rows, definitions });
@@ -47,18 +57,19 @@ function fixture(options = {}) {
         if (action === 'index') return envelope(rows.get(key));
         if (action === 'add/index') {
             if (options.noCandidate === params.config_id) return envelope([], 100);
-            return envelope([target], 100);
+            return envelope(definitions.filter((row) => !rows.get(key).some((binding) => binding.resource_id === row.id)
+                && !options.hideCandidate?.(params.config_id, channel, row)), 100);
         }
         if (action === 'add/duplication') return envelope(options.duplicate ? [{ id: 'warning' }] : []);
         if (action === 'delete') {
             for (const [name, list] of rows) rows.set(name, list.filter((row) => row.id !== data.id));
         } else if (action === 'add') {
             if (options.failAdd?.(data.config_id, channel)) throw new Error('network failure');
-            const configId = data.config_id;
-            assert.deepEqual(data.resource_id, [target.id]);
-            rows.get(key).push({ id: `new-${++serial}`, config_id: configId, resource_id: target.id,
-                resource_resource: target.resource, resource_remark: target.remark, resource_resource_ver: target.resource_ver,
-                status: 'active', weight: 100 });
+            const definition = definitions.find((row) => row.id === data.resource_id[0]);
+            assert.ok(data.resource_id.length === 1 && definition, 'adds exactly one known definition');
+            rows.get(key).push({ id: `new-${++serial}`, config_id: data.config_id, resource_id: definition.id,
+                resource_resource: definition.resource, resource_remark: definition.remark,
+                resource_resource_ver: definition.resource_ver, status: 'active', weight: 100 });
         } else if (action === 'update') {
             for (const list of rows.values()) {
                 const row = list.find((row) => row.id === data.id);
@@ -159,6 +170,7 @@ test('replaces only selected configs, including both channels, and preserves sta
     const preflightCalls = api.calls.slice(0, api.calls.findIndex(({ path }) => path.endsWith('/delete')));
     assert.ok(preflightCalls.some(({ path, params }) => path.endsWith('/add/index') && params.config_id === 'config-4'));
     assert.ok(api.mutations().every(({ path }) => /^\/sdk\/config\/resource2?\/(add|delete|update)$/.test(path)));
+    assert.ok(api.mutations().filter(({ path }) => path.endsWith('/add')).every(({ data }) => data.resource_id[0] === target.id));
 });
 
 test('any preflight failure prevents all writes, even when an earlier config passed', async () => {
@@ -225,6 +237,126 @@ test('navigation or disabling prevents the next delete while an in-progress bind
     assert.equal(api.rows.get('config-1/resource').find((row) => row.resource_id === target.id).weight, 37);
     assert.equal(api.rows.get('config-1/resource2')[0].resource_id, source.id);
     assert.equal(api.calls.filter(({ path }) => path.endsWith('/delete')).length, 1);
+});
+
+test('moving needs one 辅料 reference and refuses a channel that already binds another resource of the key', async () => {
+    const api = fixture({ setup: (state) => {
+        moveSetup(state);
+        state.rows.get('config-2/resource').push(bindingOf('config-2', 'resource', state.definitions[2]));
+        dropSource(state.rows, 'config-4/resource2');
+        state.rows.get('config-4/resource2').push(bindingOf('config-4', 'resource2', target));
+    } });
+    const { entries } = await usage.readUsage(api.request, source, core);
+    const entry = (configId) => entries.find((row) => row.config.id === configId);
+    const reason = (configId, mode) => usage.unavailable(entry(configId), source, mode);
+    assert.equal(reason('config-1', 'move'), '');
+    assert.match(reason('config-2', 'move'), /辅料中还有同标识的其他资源/);
+    assert.match(reason('config-3', 'move'), /辅料中未引用当前资源/);
+    assert.match(reason('config-4', 'move'), /辅料2 已有同标识的其他资源/);
+    assert.deepEqual(entry('config-4').sameKey.resource2.map((row) => row.resource_id), [target.id]);
+    // The existing replacement keeps its own rules.
+    assert.ok(['config-1', 'config-2', 'config-3', 'config-4'].every((configId) => reason(configId, 'replace') === ''));
+    assert.equal(usage.unavailable(entry('config-1'), source), '');
+    assert.deepEqual(api.mutations(), []);
+});
+
+test('moving adds the current resource to 辅料2 with the 辅料 weight, then swaps 辅料 to the placeholder', async () => {
+    const api = fixture({ setup: moveSetup });
+    const { entries } = await usage.readUsage(api.request, source, core);
+    const original = new Map(structuredClone([...api.rows]));
+    const selected = ['config-1', 'config-2'].map((id) => entries.find((entry) => entry.config.id === id));
+    const outcome = await usage.replaceBatch(api.request, selected, source, target, core, () => true, undefined, 'move');
+    assert.equal(outcome.stopped, false);
+    assert.deepEqual(outcome.results.map((row) => [row.status, row.completed.map((ref) => `${ref.action} ${ref.channel} ${ref.weight}`)]), [
+        ['success', ['add resource2 37', 'replace resource 37']],
+        ['success', ['replace resource 37']]
+    ]);
+    assert.match(outcome.results[0].message, /原文件已移到辅料2/);
+    assert.match(outcome.results[1].message, /辅料2 原已引用当前资源，未改动/);
+    const bound = (key) => api.rows.get(key).map((row) => [row.resource_id, row.weight]);
+    assert.deepEqual(bound('config-1/resource'), [['other-def', 11], [target.id, 37]]);
+    assert.deepEqual(bound('config-1/resource2'), [['other-def', 11], [source.id, 37]]);
+    assert.deepEqual(bound('config-2/resource'), [['other-def', 11], [target.id, 37]]);
+    for (const key of ['config-2/resource2', 'config-3/resource', 'config-3/resource2', 'config-4/resource', 'config-4/resource2']) {
+        assert.deepEqual(api.rows.get(key), original.get(key), key);
+    }
+    // 辅料2 receives the current resource before 辅料 loses it; config-2 never writes 辅料2.
+    assert.deepEqual(api.mutations().map(({ path, data }) => `${data.config_id || data.id} ${path.slice('/sdk/config/'.length)}`), [
+        'config-1 resource2/add', 'new-1 resource2/update',
+        'config-1-resource-old resource/delete', 'config-1 resource/add', 'new-2 resource/update',
+        'config-2-resource-old resource/delete', 'config-2 resource/add', 'new-3 resource/update'
+    ]);
+    const preflight = api.calls.slice(0, api.calls.findIndex(({ path, data }) => data && !path.endsWith('/duplication')));
+    assert.ok(preflight.some(({ path, data }) => path === '/sdk/config/resource2/add/duplication' && data.config_id === 'config-1'));
+    assert.ok(preflight.some(({ path, params }) => path === '/sdk/config/resource/add/index' && params.config_id === 'config-2'));
+});
+
+test('a 辅料2 candidate or duplicate problem in any config stops the move before the first write', async () => {
+    const setup = (state) => {
+        moveSetup(state);
+        dropSource(state.rows, 'config-4/resource2');
+    };
+    for (const [options, statuses] of [
+        [{ hideCandidate: (configId, channel, row) => configId === 'config-4' && channel === 'resource2' && row.id === source.id },
+            ['pending', 'failed']],
+        [{ duplicate: true }, ['failed', 'pending']]
+    ]) {
+        const api = fixture({ ...options, setup });
+        const { entries } = await usage.readUsage(api.request, source, core);
+        const selected = ['config-1', 'config-4'].map((id) => entries.find((entry) => entry.config.id === id));
+        const outcome = await usage.replaceBatch(api.request, selected, source, target, core, () => true, undefined, 'move');
+        assert.equal(outcome.started, false);
+        assert.deepEqual(outcome.results.map((row) => row.status), statuses);
+        assert.match(outcome.results.find((row) => row.status === 'failed').message, /^辅料2：/);
+        assert.deepEqual(api.mutations(), []);
+    }
+});
+
+test('a failed 辅料2 add stops before 辅料 is touched', async () => {
+    const api = fixture({ setup: moveSetup, failAdd: (configId, channel) => configId === 'config-1' && channel === 'resource2' });
+    const { entries } = await usage.readUsage(api.request, source, core);
+    const before = structuredClone(api.rows.get('config-1/resource'));
+    const outcome = await usage.replaceBatch(api.request, [entries.find((entry) => entry.config.id === 'config-1')],
+        source, target, core, () => true, undefined, 'move');
+    assert.equal(outcome.results[0].status, 'partial');
+    assert.match(outcome.results[0].message, /^辅料2：添加资源阶段：添加未完整验证：network failure。资源未绑定.*未自动重试/);
+    assert.deepEqual(api.rows.get('config-1/resource'), before);
+    assert.ok(!api.calls.some(({ path }) => path.endsWith('/delete')));
+});
+
+test('a failed 辅料 swap after the move keeps the current resource in 辅料2 and stops the batch', async () => {
+    const api = fixture({ setup: (state) => {
+        moveSetup(state);
+        dropSource(state.rows, 'config-4/resource2');
+    }, failAdd: (configId, channel) => configId === 'config-1' && channel === 'resource' });
+    const { entries } = await usage.readUsage(api.request, source, core);
+    const selected = ['config-1', 'config-4'].map((id) => entries.find((entry) => entry.config.id === id));
+    const outcome = await usage.replaceBatch(api.request, selected, source, target, core, () => true, undefined, 'move');
+    assert.deepEqual(outcome.results.map((row) => row.status), ['partial', 'pending']);
+    assert.deepEqual(outcome.results[0].completed.map((ref) => `${ref.action} ${ref.channel} ${ref.weight}`), ['add resource2 37']);
+    assert.match(outcome.results[0].message, /^辅料：新增目标辅料阶段：.*旧绑定已不在，目标未绑定/);
+    assert.deepEqual(api.rows.get('config-1/resource2').map((row) => [row.resource_id, row.weight]), [['other-def', 11], [source.id, 37]]);
+    assert.ok(!api.mutations().some(({ data }) => data.config_id === 'config-4' || data.id?.startsWith('config-4')));
+});
+
+test('a move interrupted after the 辅料2 add can be finished by moving again, which then only swaps 辅料', async () => {
+    let enabled = true;
+    const api = fixture({ setup: moveSetup, before: (path) => { if (path === '/sdk/config/resource2/add') enabled = false; } });
+    const first = await usage.readUsage(api.request, source, core);
+    const outcome = await usage.replaceBatch(api.request, [first.entries.find((entry) => entry.config.id === 'config-1')],
+        source, target, core, () => enabled, undefined, 'move');
+    assert.equal(outcome.results[0].status, 'partial');
+    assert.match(outcome.results[0].message, /^辅料：页面或功能开关已变化/);
+    assert.deepEqual(api.rows.get('config-1/resource2').map((row) => [row.resource_id, row.weight]), [['other-def', 11], [source.id, 37]]);
+    assert.ok(api.rows.get('config-1/resource').some((row) => row.resource_id === source.id));
+
+    enabled = true;
+    const again = (await usage.readUsage(api.request, source, core)).entries.find((entry) => entry.config.id === 'config-1');
+    assert.equal(usage.unavailable(again, source, 'move'), '');
+    const finish = await usage.replaceBatch(api.request, [again], source, target, core, () => enabled, undefined, 'move');
+    assert.deepEqual(finish.results[0].completed.map((ref) => `${ref.action} ${ref.channel}`), ['replace resource']);
+    assert.deepEqual(api.rows.get('config-1/resource').map((row) => [row.resource_id, row.weight]), [['other-def', 11], [target.id, 37]]);
+    assert.equal(api.calls.filter(({ path }) => path === '/sdk/config/resource2/add').length, 1);
 });
 
 test('resource entry is appended without losing native distribution actions and is restored on disable', () => {
@@ -405,4 +537,55 @@ test('DAU defaults off, toggles live and never changes selection or accepts stal
     assert.match(ui.find((el) => el.className === 'dlg-dau dlg-dau-error').title, /2026-11-30.*report unavailable/);
     ui.button('关闭').onclick();
     assert.equal(reads[1].canRead(), false);
+});
+
+test('dialog switches to the placeholder move, keeps only configs it can process and reports both channels', async () => {
+    const api = fixture({ setup: moveSetup });
+    const ui = dialogHarness(api.request);
+    await new Promise(setImmediate);
+    const mode = (label) => ui.find((el) => el.className === 'dlg-mode' && el.textContent === label).children[0];
+    const boxes = () => ui.panel.all().filter((el) => el.dataset.choice === 'config');
+    const move = mode('辅料替换为占位，原文件移到辅料2');
+    assert.equal(mode('替换为所选资源').checked, true);
+    assert.equal(move.disabled, false);
+    const selectAll = ui.find((el) => el['aria-label'] === '全选可替换配置');
+    selectAll.checked = true;
+    selectAll.onchange();
+    assert.equal(ui.button('一键替换').textContent, '一键替换（4 个配置）');
+
+    move.checked = true;
+    move.onchange();
+    // Rows are ordered config-1, config-3 (both App 1), config-2, config-4; config-3 has no 辅料 reference.
+    assert.deepEqual(boxes().map((box) => [box.checked, box.dataset.unavailable]),
+        [[true, 'false'], [false, 'true'], [true, 'false'], [true, 'false']]);
+    assert.match(ui.panel.textContent, /辅料中未引用当前资源/);
+    assert.equal(ui.panel.all().filter((el) => el.className === 'dlg-hint').length, 2);
+    assert.match(ui.panel.textContent, /选择占位文件/);
+    const submit = ui.button('替换为占位并移到辅料2');
+    assert.equal(submit.textContent, '替换为占位并移到辅料2（3 个配置）');
+    assert.equal(submit.disabled, true);
+    ui.find((el) => el.dataset.choice === 'target' && el['aria-label'].includes('01')).onchange();
+    assert.equal(submit.disabled, false);
+
+    await submit.onclick();
+    assert.match(ui.panel.textContent, /本次占位替换结果/);
+    assert.match(ui.panel.textContent, /辅料2：新增 new-1，权重 37/);
+    assert.match(ui.panel.textContent, /所选配置已替换为占位，原文件已移到辅料2。/);
+    assert.equal(move.disabled, true);
+    assert.equal(mode('替换为所选资源').disabled, true);
+    assert.deepEqual(api.rows.get('config-1/resource2').map((row) => [row.resource_id, row.weight]), [['other-def', 11], [source.id, 37]]);
+    assert.ok(['config-1', 'config-2', 'config-4'].every((configId) =>
+        api.rows.get(configId + '/resource').some((row) => row.resource_id === target.id)));
+    assert.ok(api.rows.get('config-3/resource2').some((row) => row.resource_id === source.id));
+});
+
+test('dialog keeps the move option unavailable when no config references the resource in 辅料', async () => {
+    const api = fixture({ setup: ({ rows }) => ['config-1', 'config-2', 'config-3', 'config-4'].forEach((configId) =>
+        dropSource(rows, configId + '/resource')) });
+    const ui = dialogHarness(api.request);
+    await new Promise(setImmediate);
+    const option = ui.find((el) => el.className === 'dlg-mode' && el.textContent.startsWith('辅料替换为占位'));
+    assert.equal(option.children[0].disabled, true);
+    assert.match(option.title, /没有在辅料中引用/);
+    assert.ok(ui.panel.all().filter((el) => el.dataset.choice === 'config').every((box) => box.dataset.unavailable === 'false'));
 });

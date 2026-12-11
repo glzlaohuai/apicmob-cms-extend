@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { routeId, allRows, matchingResources, filterResources, createRequest, replace, boot } = require('./src/features/sdk-resource-replace');
+const { routeId, allRows, matchingResources, filterResources, createRequest, replace, add, boot } = require('./src/features/sdk-resource-replace');
 
 const configId = 'config-example';
 const old = { id: 'binding-old', config_id: configId, resource_id: 'def-old', resource_resource: 'banner',
@@ -120,6 +120,7 @@ function fixture(options = {}) {
                 rows = [...rows, { ...old, id: 'binding-new', resource_id: target.id, resource_resource_ver: '01', weight: 100 }];
                 break;
             case '/update':
+                if (options.failUpdate) throw new Error('weight failed');
                 rows = rows.map((row) => row.id === data.id ? { ...row, weight: data.weight } : row);
                 break;
             default:
@@ -175,5 +176,50 @@ test('reads back partial progress without adding after a duplicate warning or re
             /旧绑定已不在，目标未绑定.*未自动重试/);
         assert.deepEqual(api.writes.map(([method]) => method), options.failAdd
             ? ['/delete', '/add/duplication', '/add'] : ['/delete', '/add/duplication']);
+    }
+});
+
+for (const channel of ['resource', 'resource2']) {
+    test(`${channel}: adds a resource with the requested weight, checking duplicates before and keeping other bindings`, async () => {
+        const api = fixture({ channel, rows: [other] });
+        const stages = [];
+        const added = await add(api.request, channel, configId, target, 37, () => true, (stage) => stages.push(stage));
+        assert.deepEqual(api.writes, [
+            ['/add/duplication', { config_id: configId, resource_id: ['def-new'] }],
+            ['/add', { config_id: configId, resource_id: ['def-new'] }],
+            ['/update', { id: 'binding-new', weight: 37 }]
+        ]);
+        assert.deepEqual(stages, ['添加资源', '设置权重']);
+        assert.equal(added.weight, 37);
+        assert.deepEqual(api.rows(), [other, { ...old, id: 'binding-new', resource_id: 'def-new', resource_resource_ver: '01' }]);
+    });
+}
+
+test('adding refuses a channel with the same key, a duplicate warning, an invalid weight or a stale page without writing', async () => {
+    const sameKey = fixture({ rows: [old, other] });
+    await assert.rejects(add(sameKey.request, 'resource', configId, target, 37, () => true, () => {}), /同标识/);
+    const warned = fixture({ rows: [other], duplicates: [{ id: 'warning' }] });
+    await assert.rejects(add(warned.request, 'resource', configId, target, 37, () => true, () => {}), /重复校验未通过/);
+    const stale = fixture({ rows: [other] });
+    await assert.rejects(add(stale.request, 'resource', configId, target, 101, () => true, () => {}), /权重/);
+    await assert.rejects(add(stale.request, 'resource', configId, target, 37, () => false, () => {}), /未执行添加/);
+    const writes = [...sameKey.writes, ...warned.writes, ...stale.writes];
+    assert.deepEqual(writes.filter(([method]) => method !== '/add/duplication'), []);
+});
+
+test('a failed add or weight update reports the actual binding without retrying and counts as a started write', async () => {
+    for (const [options, stage, summary] of [
+        [{ failAdd: true }, '添加资源', /资源未绑定.*未自动重试/],
+        [{ failUpdate: true }, '设置权重', /资源已绑定（ID binding-new，权重 100）.*未自动重试/]
+    ]) {
+        const api = fixture({ ...options, rows: [other] });
+        await assert.rejects(add(api.request, 'resource', configId, target, 37, () => true, () => {}), (error) => {
+            assert.equal(error.writeStarted, true);
+            assert.equal(error.stage, stage);
+            assert.match(error.message, summary);
+            return true;
+        });
+        assert.equal(api.writes.filter(([method]) => method === '/add').length, 1);
+        assert.ok(api.writes.filter(([method]) => method === '/update').length <= 1);
     }
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.6.0
+// @version      1.7.0
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions() {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.6.0';
+    const VERSION = '1.7.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -6476,6 +6476,11 @@ function createSdkGroupTools() {
     // Saved 功能组 live in this browser only, like the feature switches.
     const STORAGE_KEY = 'apicmob-sdk-feature-groups';
     const STORAGE_VERSION = 1;
+    // An exported file carries its own format version so a newer file is refused instead of half-imported.
+    const EXPORT_KIND = 'apicmob-feature-groups';
+    const EXPORT_SCHEMA = 1;
+    const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+    const MAX_IMPORT_GROUPS = 200;
     // SDK_CONFIG_TYPES_SELECT in the CMS: 1 调试, 2 离线, 3 活跃, 4 默认.
     const ACTIVE_CONFIG_TYPE = 3;
     const CONFIG_TYPE_LABELS = Object.freeze({ 1: '调试', 2: '离线', 3: '活跃', 4: '默认' });
@@ -7100,6 +7105,422 @@ function createSdkGroupTools() {
                 text: `关闭集成位置 ${group.networkConfig.placements.length} 个及其联盟位置（${group.networkConfig.networkName || group.networkConfig.networkId}）` });
         }
         return items;
+    }
+
+    // ── 功能组 export / import ────────────────────────────────────────────
+    // A group only makes sense against the definitions of one CMS account: template ids, 辅料 version
+    // ids, router api ids, network ids and placement type ids are all account-scoped. An exported file
+    // therefore carries the business keys that do travel (template name, 辅料 标识 + 附加信息 + version,
+    // api + route, network name, type code) and import resolves them against the current account.
+    // Foreign ids are never trusted: id 12 means one template in the exporting account and may mean a
+    // different one here.
+
+    const safeFileName = (value) => String(value || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60);
+    const stampText = (value) => String(value || '').replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
+
+    function groupFileName(label, stamp) {
+        const time = stampText(stamp);
+        return `功能组-${safeFileName(label) || '未命名'}${time ? '-' + time : ''}.json`;
+    }
+
+    function buildExportDoc(groups, meta = {}) {
+        const now = Number(meta.now);
+        return {
+            kind: EXPORT_KIND,
+            schema: EXPORT_SCHEMA,
+            exportedAt: new Date(Number.isFinite(now) && now > 0 ? now : Date.now()).toISOString(),
+            source: { host: text(meta.host), cmsVersion: text(meta.cmsVersion) },
+            groups: (Array.isArray(groups) ? groups : []).map(normalizeGroup).filter(Boolean)
+        };
+    }
+
+    // Accepts the export envelope, the raw storage document, a bare list or a single group, so a file
+    // written by an older script keeps working. Only the outer shape is checked here: entries are
+    // validated field by field during resolution, because normalizeGroup would silently drop the very
+    // dependencies the user needs to see and map.
+    function parseImportDoc(input) {
+        const fail = (error) => ({ error, groups: [], meta: null, skipped: [] });
+        let doc = input;
+        if (typeof input === 'string') {
+            try {
+                doc = JSON.parse(input);
+            } catch {
+                return fail('文件不是有效的 JSON');
+            }
+        }
+        if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+            const kind = doc.kind == null ? '' : String(doc.kind);
+            if (kind && kind !== EXPORT_KIND) return fail(`这不是功能组导出文件（${kind}）`);
+            const schema = doc.schema == null ? 0 : Number(doc.schema);
+            if (Number.isFinite(schema) && schema > EXPORT_SCHEMA) {
+                return fail(`文件由更新版本的脚本导出（格式 ${schema}），请升级脚本后再导入`);
+            }
+        }
+        let list = null;
+        let meta = null;
+        if (Array.isArray(doc)) list = doc;
+        else if (doc && typeof doc === 'object' && Array.isArray(doc.groups)) {
+            list = doc.groups;
+            meta = { kind: doc.kind == null ? '' : String(doc.kind), schema: Number(doc.schema) || 0,
+                exportedAt: text(doc.exportedAt),
+                source: doc.source && typeof doc.source === 'object'
+                    ? { host: text(doc.source.host), cmsVersion: text(doc.source.cmsVersion) } : null };
+        } else if (doc && typeof doc === 'object' && text(doc.name)) list = [doc];
+        else if (doc && typeof doc === 'object' && doc.savedAt != null && doc.configId != null) {
+            return fail('这是模组备份文件，不是功能组导出文件');
+        } else return fail('文件不是功能组导出格式');
+        if (list.length > MAX_IMPORT_GROUPS) return fail(`一次最多导入 ${MAX_IMPORT_GROUPS} 个功能组`);
+        const groups = [];
+        const skipped = [];
+        list.forEach((item, index) => {
+            if (!item || typeof item !== 'object' || Array.isArray(item) || !text(item.name)) {
+                skipped.push({ index, reason: '缺少功能组名称' });
+                return;
+            }
+            groups.push(item);
+        });
+        if (!groups.length) return { ...fail('文件里没有可导入的功能组'), skipped };
+        return { error: '', groups, meta, skipped };
+    }
+
+    const depOptions = (rows, labelOf) => (Array.isArray(rows) ? rows : [])
+        .filter((row) => row && id(row.id))
+        .map((row) => ({ value: id(row.id), label: labelOf(row), row }));
+
+    const resourceOptionLabel = (row) =>
+        `${text(row.resource)} · ${String(row.remark == null ? '' : row.remark) || '无附加信息'} · ${versionText(row.resource_ver)}`;
+
+    // The editor stores the placement type as the first of these values; import matches it the same way.
+    function typeCodeOf(row) {
+        if (!row) return '';
+        for (const key of ['type', 'value', 'placement_type_type', 'name']) {
+            const value = text(row[key]);
+            if (value) return value;
+        }
+        return '';
+    }
+
+    // Shared by the first inspection and by a network change in the import dialog: a placement type only
+    // exists inside one network, so its candidates are rebuilt whenever the network choice changes.
+    function buildPlacementTypeDeps(networkConfig, typeRows, blockedNote = '') {
+        const placements = networkConfig && Array.isArray(networkConfig.placements) ? networkConfig.placements : [];
+        const rows = Array.isArray(typeRows) ? typeRows : [];
+        const options = depOptions(rows, (row) => text(row.name) || typeCodeOf(row) || `类型 ${id(row.id)}`);
+        return placements.map((item, index) => {
+            const tpl = item && typeof item === 'object' ? item : {};
+            const wanted = { id: id(tpl.typeId), name: text(tpl.typeName), code: text(tpl.typeCode) };
+            let matched = null;
+            let note = blockedNote;
+            if (!blockedNote) {
+                const code = wanted.code.toLowerCase();
+                const label = wanted.name.toLowerCase();
+                if (code) matched = rows.find((row) => typeValues(row).includes(code)) || null;
+                if (!matched && label) matched = rows.find((row) => typeValues(row).includes(label)) || null;
+                if (!matched) note = code || label ? `联盟里没有「${wanted.name || wanted.code}」类型` : '文件里没有类型信息，请手动选择';
+            }
+            return { kind: 'placementType', slot: String(index),
+                label: `广告位类型 ${wanted.name || wanted.code || ''}`.trim(),
+                wanted, options, choice: matched ? id(matched.id) : '', note, editing: false };
+        });
+    }
+
+    // Resolves every reference a group declares against the current account's directories. Each
+    // dependency keeps the full local candidate list so the dialog can offer a manual replacement
+    // instead of only reporting the miss.
+    function inspectImportGroups(groups, dirs) {
+        const sources = dirs && typeof dirs === 'object' ? dirs : {};
+        const templates = Array.isArray(sources.templates) ? sources.templates : [];
+        const resources = (Array.isArray(sources.resources) ? sources.resources : [])
+            .filter((row) => row && row.status === 'active');
+        const interfaces = Array.isArray(sources.interfaces) ? sources.interfaces : [];
+        const networks = Array.isArray(sources.networks) ? sources.networks : [];
+        const types = sources.types && typeof sources.types === 'object' ? sources.types : {};
+
+        const templateOptions = depOptions(templates, (row) => text(row.name) || `模板 ${id(row.id)}`);
+        const resourceOptions = depOptions(resources, resourceOptionLabel);
+        const interfaceOptions = depOptions(interfaces,
+            (row) => [text(row.api), text(row.route), text(row.name)].filter(Boolean).join(' · '));
+        const networkOptions = depOptions(networks, networkLabelOf);
+
+        return (Array.isArray(groups) ? groups : []).map((raw) => {
+            const source = raw && typeof raw === 'object' ? raw : {};
+            const name = text(source.name);
+            const module = importModuleFields(source);
+            const deps = [];
+            const issues = [];
+
+            if (source.module && Array.isArray(source.module.fields) && source.module.fields.length) {
+                const wanted = { id: id(source.module.templateId), name: text(source.module.templateName) };
+                let matched = null;
+                if (wanted.name) {
+                    const same = templates.filter((row) => text(row.name) === wanted.name);
+                    if (same.length === 1) matched = same[0];
+                    else if (same.length > 1) matched = same.find((row) => id(row.id) === wanted.id) || null;
+                }
+                deps.push({ kind: 'template', slot: '', label: '模组模板', wanted, options: templateOptions,
+                    choice: matched ? id(matched.id) : '', editing: false,
+                    note: matched ? '' : (wanted.name ? `本账号没有同名模板「${wanted.name}」` : '文件里没有模板名称，请手动选择') });
+            }
+
+            const rules = Array.isArray(source.resources) ? source.resources : [];
+            rules.forEach((item, index) => {
+                const rule = item && typeof item === 'object' ? item : {};
+                const channel = text(rule.channel);
+                const validChannel = CHANNELS.some((entry) => entry.key === channel);
+                const wanted = { channel, resource: text(rule.resource),
+                    remark: rule.remark == null ? '' : String(rule.remark),
+                    version: text(rule.target && rule.target.resource_ver) };
+                let matched = null;
+                let note = '';
+                if (!validChannel) note = '无法识别的辅料渠道';
+                else if (!wanted.resource) note = '文件里没有资源标识';
+                else {
+                    const key = `${wanted.resource}\u0000${wanted.remark}`;
+                    const same = resources.filter((row) => resourceKeyOf(row) === key);
+                    matched = same.find((row) => text(row.resource_ver) === wanted.version) || null;
+                    if (!matched) {
+                        note = same.length
+                            ? `本账号没有版本「${versionText(wanted.version)}」，请选择目标版本`
+                            : `本账号没有「${wanted.resource} · ${wanted.remark || '无附加信息'}」的启用辅料`;
+                    }
+                }
+                deps.push({ kind: 'resource', slot: String(index),
+                    label: validChannel ? channelLabel(channel) : '辅料', wanted,
+                    options: validChannel ? resourceOptions : [], choice: matched ? id(matched.id) : '', note, editing: false });
+            });
+
+            const items = Array.isArray(source.interfaces) ? source.interfaces : [];
+            items.forEach((item, index) => {
+                const wanted = { api: text(item && item.api), route: text(item && item.route), name: text(item && item.name) };
+                let matched = null;
+                let note = '';
+                if (!wanted.api && !wanted.route) note = '文件里没有接口标识';
+                else {
+                    const same = interfaces.filter((row) => text(row.api) === wanted.api && text(row.route) === wanted.route);
+                    if (same.length === 1) matched = same[0];
+                    else if (same.length > 1) {
+                        const exact = same.filter((row) => text(row.domain_group) === text(item && item.domain_group));
+                        matched = exact.length === 1 ? exact[0] : null;
+                        if (!matched) note = `本账号有 ${same.length} 个相同接口，请选择`;
+                    } else note = `本账号没有「${wanted.api}${wanted.route ? ' · ' + wanted.route : ''}」接口`;
+                }
+                deps.push({ kind: 'interface', slot: String(index), label: `接口 ${wanted.api}`.trim(), wanted,
+                    options: interfaceOptions, choice: matched ? id(matched.id) : '', note, editing: false });
+            });
+
+            const networkConfig = source.networkConfig && typeof source.networkConfig === 'object' ? source.networkConfig : null;
+            let networkChoice = '';
+            if (networkConfig) {
+                const wanted = { id: id(networkConfig.networkId), name: text(networkConfig.networkName) };
+                let matched = null;
+                let note = '';
+                if (wanted.name) {
+                    matched = networks.find((row) => networkLabelOf(row) === wanted.name)
+                        || networks.find((row) => text(row.name) === wanted.name)
+                        || networks.find((row) => text(row.network) === wanted.name)
+                        || null;
+                    if (!matched) note = `本账号没有联盟「${wanted.name}」`;
+                } else if (networks.length === 1) matched = networks[0];
+                else note = '文件里没有联盟名称，请手动选择';
+                networkChoice = matched ? id(matched.id) : '';
+                deps.push({ kind: 'network', slot: '', label: '联盟', wanted, options: networkOptions,
+                    choice: networkChoice, note, editing: false });
+                const typeRows = networkChoice && Array.isArray(types[networkChoice]) ? types[networkChoice] : [];
+                deps.push(...buildPlacementTypeDeps(networkConfig, typeRows, networkChoice ? '' : '请先选择联盟'));
+            }
+
+            const hasContent = Boolean(module) || rules.length > 0 || items.length > 0
+                || Boolean(networkConfig && Array.isArray(networkConfig.placements) && networkConfig.placements.length);
+            return { source, name, remark: text(source.remark), module, deps, issues, hasContent };
+        });
+    }
+
+    // The field list a group declares, normalized the same way normalizeGroup does it, but without
+    // requiring a template id: a file whose template could not be resolved must still keep its fields
+    // so the dialog can rebuild the module once the user picks a template.
+    function importModuleFields(raw) {
+        const module = raw && raw.module;
+        if (!module || !Array.isArray(module.fields)) return null;
+        const fields = module.fields
+            .filter((field) => field && Array.isArray(field.path) && field.path.length && field.type)
+            .map((field) => ({
+                key: field.path.join('/'), path: field.path.map(String),
+                names: Array.isArray(field.names) ? field.names.map(String) : field.path.map(String),
+                type: String(field.type), inArray: Boolean(field.inArray), optional: Boolean(field.optional),
+                value: field.value == null ? '' : String(field.value)
+            }));
+        if (!fields.length) return null;
+        return { templateId: id(module.templateId), templateName: text(module.templateName),
+            fields, fieldIssues: [], unverified: true };
+    }
+
+    // The exporting account may have edited the template since. A field the local template no longer
+    // has (or whose type changed) would block every apply, so it is removed up front and reported.
+    // Re-derives from the source when a previous pass dropped the module (unresolved template, or every
+    // field drifted), so picking a different template in the dialog restores the fields.
+    function checkImportModuleFields(inspections, fieldTrees) {
+        const trees = fieldTrees && typeof fieldTrees === 'object' ? fieldTrees : {};
+        return (Array.isArray(inspections) ? inspections : []).map((row) => {
+            // Module issues from an earlier pass are dropped so a re-check after picking a template
+            // does not keep the stale warning; other issues stay.
+            const next = { ...row, deps: row.deps.map((dep) => ({ ...dep })),
+                issues: (row.issues || []).filter((issue) => !String(issue).startsWith('模组：')) };
+            const module = importModuleFields(next.source) || next.module;
+            if (!module) return next;
+            const templateDep = next.deps.find((dep) => dep.kind === 'template');
+            const templateId = templateDep ? text(templateDep.choice) : '';
+            if (!templateId) {
+                next.module = null;
+                next.issues.push('模组：未选择模组模板，导入后不含模组字段');
+                return next;
+            }
+            const nodes = trees[templateId];
+            if (!Array.isArray(nodes)) {
+                next.module = { ...module, unverified: true };
+                next.issues.push('模组：未能读取模板字段，导入后请在编辑器里核对模组字段');
+                return next;
+            }
+            const known = buildFieldTree(nodes).fields;
+            const kept = [];
+            const fieldIssues = [];
+            module.fields.forEach((field) => {
+                const meta = known.get(field.path.join('/'));
+                const label = field.names.join(' / ');
+                if (!meta) fieldIssues.push(`字段「${label}」在新模板中不存在，导入后移除`);
+                else if (String(meta.type) !== String(field.type)) {
+                    fieldIssues.push(`字段「${label}」类型已变为 ${meta.type}，导入后移除`);
+                } else kept.push(field);
+            });
+            const option = templateDep.options.find((item) => item.value === templateId);
+            next.module = {
+                templateId, fields: kept, fieldIssues, unverified: false,
+                templateName: option ? text(option.row.name) : module.templateName
+            };
+            if (next.module.fields.length) return next;
+            next.module = null;
+            next.issues.push('模组：全部字段在新模板中不可用，导入后不含模组字段');
+            return next;
+        });
+    }
+
+    // Import always creates new groups; an exported id is never reused, so importing the same file
+    // twice (or two people sharing one file) never overwrites anything.
+    function uniqueImportName(name, taken) {
+        const base = (text(name) || '导入的功能组').slice(0, 32);
+        if (!taken.has(base)) return base;
+        for (let count = 1; count < 1000; count++) {
+            const suffix = count === 1 ? '（导入）' : `（导入 ${count}）`;
+            const candidate = (base.slice(0, Math.max(1, 40 - suffix.length)) + suffix).slice(0, 40);
+            if (!taken.has(candidate)) return candidate;
+        }
+        return base;
+    }
+
+    function buildImportedGroups(inspections, existing, now = Date.now()) {
+        const stamp = Number(now) || Date.now();
+        const taken = new Set((Array.isArray(existing) ? existing : []).map((group) => text(group && group.name)));
+        const groups = [];
+        const dropped = [];
+        const skipped = [];
+        (Array.isArray(inspections) ? inspections : []).forEach((row) => {
+            const name = text(row && row.name) || '导入的功能组';
+            const source = row && row.source && typeof row.source === 'object' ? row.source : {};
+            const deps = Array.isArray(row.deps) ? row.deps : [];
+            const drop = (what) => dropped.push({ name, what });
+            const optionOf = (kind, slot) => {
+                const dep = deps.find((item) => item.kind === kind && item.slot === slot);
+                return dep && dep.choice ? dep.options.find((item) => item.value === dep.choice) || null : null;
+            };
+
+            let module = null;
+            if (source.module && Array.isArray(source.module.fields) && source.module.fields.length) {
+                const option = optionOf('template', '');
+                if (row.module && row.module.fields.length && option) {
+                    module = { templateId: id(option.row.id), templateName: text(option.row.name),
+                        fields: row.module.fields.map((field) => clone(field)) };
+                } else {
+                    drop('模组字段');
+                }
+            }
+
+            const resources = [];
+            (Array.isArray(source.resources) ? source.resources : []).forEach((item, index) => {
+                const rule = item && typeof item === 'object' ? item : {};
+                const option = optionOf('resource', String(index));
+                if (!option) {
+                    drop(`${channelLabel(text(rule.channel))}：${text(rule.resource) || '未识别'}`);
+                    return;
+                }
+                resources.push({ channel: text(rule.channel), resource: text(option.row.resource),
+                    remark: option.row.remark == null ? '' : String(option.row.remark),
+                    targetId: id(option.row.id), target: pickResource(option.row) });
+            });
+
+            const interfaces = [];
+            (Array.isArray(source.interfaces) ? source.interfaces : []).forEach((item, index) => {
+                const option = optionOf('interface', String(index));
+                if (!option) {
+                    drop(`接口：${text(item && item.api) || '未识别'}`);
+                    return;
+                }
+                interfaces.push(pickInterface(option.row));
+            });
+
+            const sourceNetwork = source.networkConfig && typeof source.networkConfig === 'object' ? source.networkConfig : null;
+            let networkConfig = null;
+            if (sourceNetwork) {
+                const option = optionOf('network', '');
+                if (!option) drop('集成位置：联盟');
+                else {
+                    const placements = (Array.isArray(sourceNetwork.placements) ? sourceNetwork.placements : [])
+                        .map((item, index) => {
+                            const tpl = item && typeof item === 'object' ? item : {};
+                            const typeOption = optionOf('placementType', String(index));
+                            if (!typeOption) {
+                                drop(`位置模板「${text(tpl.nameTemplate) || '未命名'}」：广告位类型`);
+                                return null;
+                            }
+                            return {
+                                key: newGroupId(),
+                                nameTemplate: text(tpl.nameTemplate),
+                                namePrefix: tpl.namePrefix !== false,
+                                placementIdTemplate: text(tpl.placementIdTemplate),
+                                placementIdPrefix: Boolean(tpl.placementIdPrefix),
+                                separator: text(tpl.separator) || '-',
+                                typeId: id(typeOption.row.id),
+                                typeName: text(typeOption.row.name),
+                                typeCode: typeCodeOf(typeOption.row),
+                                width: Number(tpl.width) || 0,
+                                height: Number(tpl.height) || 0
+                            };
+                        })
+                        .filter((item) => item && item.nameTemplate && item.placementIdTemplate);
+                    if (!placements.length) drop('集成位置：没有可用的位置模板');
+                    else networkConfig = { networkId: id(option.row.id), networkName: networkLabelOf(option.row), placements };
+                }
+            }
+
+            const candidate = normalizeGroup({
+                id: newGroupId(), name: uniqueImportName(name, taken), remark: text(row && row.remark),
+                module, resources, interfaces, networkConfig, createdAt: stamp, updatedAt: stamp
+            });
+            if (!candidate || (!candidate.module && !candidate.resources.length && !candidate.interfaces.length && !candidate.networkConfig)) {
+                skipped.push({ name, reason: '没有可导入的内容' });
+                return;
+            }
+            taken.add(candidate.name);
+            groups.push(candidate);
+        });
+        return { groups, dropped, skipped };
+    }
+
+    function readFileText(win, file) {
+        return new Promise((resolve, reject) => {
+            const reader = new win.FileReader();
+            reader.onload = () => resolve(String(reader.result == null ? '' : reader.result));
+            reader.onerror = () => reject(reader.error || new Error('读取失败'));
+            reader.readAsText(file);
+        });
     }
 
     // ── Planning (read-only) and execution ────────────────────────────────
@@ -8198,6 +8619,16 @@ function createSdkGroupTools() {
         .apicmob-gt-placement-cell { display: flex; align-items: center; gap: 8px; }
         .apicmob-gt-placement-cell .el-switch { flex: none; }
         .apicmob-gt-placement-cell .el-input { flex: 1; min-width: 0; }
+        .apicmob-gt-head__actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+        .apicmob-gt-head__actions .el-button + .el-button { margin-left: 0; }
+        .apicmob-gt-import { padding: 4px 0; }
+        .apicmob-gt-import__hint { color: #606266; font-size: 13px; line-height: 1.6; margin-bottom: 16px; }
+        .apicmob-gt-import__drop { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+        .apicmob-gt-import__deps { padding: 12px 16px; background: #f8f9fa; border-radius: 4px; display: flex; flex-direction: column; gap: 10px; }
+        .apicmob-gt-import__dep { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .apicmob-gt-import__dep-label { font-weight: 600; font-size: 13px; min-width: 72px; color: #303133; }
+        .apicmob-gt-import__dep-wanted { color: #606266; font-size: 13px; }
+        .apicmob-gt-import__select { width: 320px; }
     `;
 
     const GROUPS_TEMPLATE = `
@@ -8208,7 +8639,11 @@ function createSdkGroupTools() {
         <div class="apicmob-gt-head__title">功能组</div>
         <div class="apicmob-gt-head__desc">把要统一的模组字段、辅料、接口和集成位置保存为功能组；应用时再选择媒体、应用和活跃配置，先预检、再执行。“关闭”按同一功能组反向操作：移除辅料，关闭集成位置及其联盟位置。</div>
       </div>
-      <el-button type="primary" size="small" icon="el-icon-plus" @click="openEditor()">新建功能组</el-button>
+      <div class="apicmob-gt-head__actions">
+        <el-button size="small" icon="el-icon-upload2" @click="openImport">导入</el-button>
+        <el-button size="small" icon="el-icon-download" :disabled="!shared.groups.length" @click="exportAll">导出全部</el-button>
+        <el-button type="primary" size="small" icon="el-icon-plus" @click="openEditor()">新建功能组</el-button>
+      </div>
     </div>
   </template>
 
@@ -8230,12 +8665,13 @@ function createSdkGroupTools() {
     <el-table-column label="更新时间" width="160">
       <template slot-scope="{ row }">{{ formatTime(row.updatedAt) }}</template>
     </el-table-column>
-    <el-table-column label="操作" width="330" fixed="right">
+    <el-table-column label="操作" width="400" fixed="right">
       <template slot-scope="{ row }">
         <el-button type="primary" size="mini" icon="el-icon-video-play" @click="openApply(row)">应用</el-button>
         <el-button type="danger" size="mini" plain icon="el-icon-switch-button" :disabled="!closable(row)" :title="closable(row) ? '移除辅料，关闭集成位置及其联盟位置' : '功能组没有辅料或集成位置，没有可关闭的内容'" @click="openApply(row, 'close')">关闭</el-button>
         <el-button size="mini" @click="openEditor(row)">编辑</el-button>
         <el-button size="mini" @click="duplicateGroup(row)">复制</el-button>
+        <el-button size="mini" icon="el-icon-download" title="导出为 JSON，可发给其他人导入" @click="exportGroup(row)">导出</el-button>
         <el-popconfirm title="确定删除这个功能组吗？" confirm-button-text="删除" cancel-button-text="取消" icon="el-icon-warning" icon-color="#f56c6c" @confirm="removeGroup(row)">
           <el-button slot="reference" type="text" size="mini" class="apicmob-gt-danger">删除</el-button>
         </el-popconfirm>
@@ -8454,6 +8890,87 @@ function createSdkGroupTools() {
     </span>
   </el-dialog>
 
+  <el-dialog :visible.sync="importer.visible" title="导入功能组" width="920px" top="6vh" append-to-body :close-on-click-modal="false" custom-class="apicmob-gt-dialog" @close="closeImport">
+    <div v-if="importer.step === 0" class="apicmob-gt-import">
+      <div class="apicmob-gt-import__hint">
+        选择其他人导出的功能组 JSON 文件。导入时按名称和标识在本账号里重新匹配模组模板、辅料、接口和联盟，匹配不到的可以手动改选；
+        导入始终新建功能组，不会覆盖已有配置，名称重复时自动加“（导入）”。
+      </div>
+      <div class="apicmob-gt-import__drop">
+        <el-button type="primary" size="small" icon="el-icon-folder-opened" :loading="importer.loading" @click="$refs.importFile.click()">选择文件</el-button>
+        <span class="apicmob-gt-sub">仅支持 .json，最大 2 MB</span>
+      </div>
+      <input ref="importFile" type="file" accept=".json,application/json" hidden @change="onImportFile">
+    </div>
+
+    <div v-else class="apicmob-gt-import">
+      <div class="apicmob-gt-toolbar">
+        <span class="apicmob-gt-sub">来自 {{ importSourceText }}，共 {{ importer.rows.length }} 个功能组</span>
+        <el-button type="text" size="mini" @click="importer.step = 0">重新选择文件</el-button>
+      </div>
+      <el-table :data="importer.rows" size="small" border max-height="480" v-loading="importer.loading">
+        <el-table-column type="expand">
+          <template slot-scope="{ row }">
+            <div class="apicmob-gt-import__deps">
+              <div v-if="row.module" class="apicmob-gt-import__dep">
+                <span class="apicmob-gt-import__dep-label">模组字段</span>
+                <span class="apicmob-gt-import__dep-wanted">{{ row.module.fields.length }} 个字段<template v-if="row.module.templateName"> · {{ row.module.templateName }}</template></span>
+              </div>
+              <div v-for="dep in row.deps" :key="dep.kind + ':' + dep.slot" class="apicmob-gt-import__dep">
+                <span class="apicmob-gt-import__dep-label">{{ dep.label }}</span>
+                <span class="apicmob-gt-import__dep-wanted">{{ importWanted(dep) }}</span>
+                <template v-if="dep.choice && !dep.editing">
+                  <el-tag size="mini" type="success" effect="plain" disable-transitions>已匹配</el-tag>
+                  <span class="apicmob-gt-sub">{{ importChosen(dep) }}</span>
+                  <el-button type="text" size="mini" @click="dep.editing = true">改选</el-button>
+                </template>
+                <template v-else>
+                  <el-select :value="dep.choice" filterable clearable size="mini" class="apicmob-gt-import__select" placeholder="选择本地对应项" @change="(value) => importPick(row, dep, value)">
+                    <el-option v-for="option in dep.options" :key="option.value" :label="option.label" :value="option.value" />
+                  </el-select>
+                  <el-button v-if="dep.choice" type="text" size="mini" @click="dep.editing = false">取消</el-button>
+                  <span v-if="dep.note" class="apicmob-gt-error">{{ dep.note }}</span>
+                </template>
+              </div>
+              <span v-for="issue in importIssues(row)" :key="issue" class="apicmob-gt-error">{{ issue }}</span>
+              <span v-if="!row.deps.length && !row.module" class="apicmob-gt-sub">这个功能组没有需要匹配的依赖。</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column width="48" align="center">
+          <template slot="header">
+            <el-checkbox :value="importAllSelected" :indeterminate="importSomeSelected" @change="toggleImportAll" />
+          </template>
+          <template slot-scope="{ row, $index }">
+            <el-checkbox :value="!!importer.selected[String($index)]" @change="checked => toggleImportRow($index, checked)" />
+          </template>
+        </el-table-column>
+        <el-table-column label="功能组" min-width="220">
+          <template slot-scope="{ row }">
+            <div class="apicmob-gt-name">{{ row.name }}</div>
+            <div v-if="row.remark" class="apicmob-gt-sub">{{ row.remark }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="依赖" width="90" align="center">
+          <template slot-scope="{ row }">{{ row.deps.length }} 项</template>
+        </el-table-column>
+        <el-table-column label="状态" width="150">
+          <template slot-scope="{ row }">
+            <el-tag v-if="!importMissing(row).length" size="mini" type="success" effect="plain" disable-transitions>可直接导入</el-tag>
+            <el-tag v-else size="mini" type="warning" effect="plain" disable-transitions>{{ importMissing(row).length }} 项待选择</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-if="!importer.rows.length" class="apicmob-gt-sub">还没有可导入的功能组。</div>
+    </div>
+
+    <div v-if="importer.error" class="apicmob-gt-error">{{ importer.error }}</div>
+    <span slot="footer">
+      <el-button size="small" @click="closeImport">取消</el-button>
+      <el-button v-if="importer.step === 1" type="primary" size="small" :loading="importer.loading" :disabled="!importSelectedCount" @click="confirmImport">导入（{{ importSelectedCount }}）</el-button>
+    </span>
+  </el-dialog>
+
   <el-dialog :visible="!!session && session.visible" :title="session ? (session.mode === 'close' ? '关闭功能：' : '应用功能组：') + session.group.name : ''" width="1180px" top="4vh" append-to-body :close-on-click-modal="false" :close-on-press-escape="!running" :show-close="!running" :before-close="closeApply" custom-class="apicmob-gt-dialog apicmob-gt-apply">
     <template v-if="session">
       <div class="apicmob-gt-apply__summary">
@@ -8641,6 +9158,10 @@ function createSdkGroupTools() {
     const pickInterface = (row) => ({ id: row.id, api: text(row.api), route: text(row.route), name: text(row.name),
         domain_group: text(row.domain_group), timeout: row.timeout ?? '' });
 
+    function emptyImporter() {
+        return { visible: false, step: 0, loading: false, error: '', meta: null, rows: [], dirs: null, selected: {} };
+    }
+
     function createSession(group, mode = 'apply') {
         return {
             visible: true, group, mode: mode === 'close' ? 'close' : 'apply', step: 0,
@@ -8658,7 +9179,7 @@ function createSdkGroupTools() {
             template: GROUPS_TEMPLATE,
             data() {
                 return {
-                    shared: ctx.state, editor: emptyEditor(),
+                    shared: ctx.state, editor: emptyEditor(), importer: emptyImporter(),
                     picker: { visible: false, loading: false, error: '', keyword: '', rows: [], selected: {} },
                     treeProps: { label: 'name', children: 'children' }
                 };
@@ -8816,6 +9337,25 @@ function createSdkGroupTools() {
                     if (session.step === 0) return `已选 ${this.selectedCount} / ${session.configs.length} 个活跃配置`;
                     if (session.step === 1) return session.preview.loading ? '' : `共预检 ${session.preview.rows.length} 个配置`;
                     return session.run.running ? '执行中请勿关闭页面；停止会在当前配置完成后生效' : '';
+                },
+                // ── Import computed ───────────────────────────────────────────
+                importSourceText() {
+                    const meta = this.importer.meta;
+                    if (!meta) return '文件';
+                    const source = meta.source;
+                    const host = source && text(source.host);
+                    const v = source && text(source.cmsVersion);
+                    return [host, v ? `v${v}` : ''].filter(Boolean).join(' ') || '文件';
+                },
+                importAllSelected() {
+                    const rows = this.importer.rows;
+                    return rows.length > 0 && rows.every((_, i) => this.importer.selected[String(i)]);
+                },
+                importSomeSelected() {
+                    return !this.importAllSelected && this.importer.rows.some((_, i) => this.importer.selected[String(i)]);
+                },
+                importSelectedCount() {
+                    return Object.keys(this.importer.selected).filter((key) => this.importer.selected[key]).length;
                 }
             },
             watch: {
@@ -8880,6 +9420,197 @@ function createSdkGroupTools() {
                 },
                 removeGroup(group) {
                     if (this.persist(this.shared.groups.filter((item) => item.id !== group.id))) this.$message.success('已删除');
+                },
+
+                // ── Export ────────────────────────────────────────────────────
+                downloadJson(filename, data) {
+                    const doc = ctx.win.document;
+                    const blob = new ctx.win.Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                    const url = ctx.win.URL.createObjectURL(blob);
+                    const link = doc.createElement('a');
+                    link.href = url;
+                    link.download = filename;
+                    doc.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    ctx.win.setTimeout(() => ctx.win.URL.revokeObjectURL(url), 5000);
+                },
+                exportGroup(group) {
+                    const stamp = new Date().toISOString();
+                    const meta = { host: text(ctx.win.location && ctx.win.location.hostname), cmsVersion: text(ctx.cmsVersion && ctx.cmsVersion()), now: Date.now() };
+                    this.downloadJson(groupFileName(group.name, stamp), buildExportDoc([group], meta));
+                    this.$message.success('已导出');
+                },
+                exportAll() {
+                    const groups = this.shared.groups;
+                    if (!groups.length) return;
+                    const stamp = new Date().toISOString();
+                    const meta = { host: text(ctx.win.location && ctx.win.location.hostname), cmsVersion: text(ctx.cmsVersion && ctx.cmsVersion()), now: Date.now() };
+                    const label = `全部-${groups.length}个`;
+                    this.downloadJson(groupFileName(label, stamp), buildExportDoc(groups, meta));
+                    this.$message.success(`已导出 ${groups.length} 个功能组`);
+                },
+
+                // ── Import ────────────────────────────────────────────────────
+                openImport() {
+                    this.importer = emptyImporter();
+                    this.importer.visible = true;
+                },
+                closeImport() {
+                    this.importer.visible = false;
+                    if (this.$refs.importFile) this.$refs.importFile.value = '';
+                },
+                async onImportFile(event) {
+                    const input = event.target;
+                    const file = input && input.files && input.files[0];
+                    // Cleared right away so picking the same file again still fires a change event.
+                    if (input) input.value = '';
+                    if (!file) return;
+                    if (file.size > MAX_IMPORT_BYTES) {
+                        this.importer.error = `文件过大（${(file.size / 1024 / 1024).toFixed(1)} MB），最大支持 2 MB`;
+                        return;
+                    }
+                    this.importer.loading = true;
+                    this.importer.error = '';
+                    try {
+                        const text = await readFileText(ctx.win, file);
+                        await this.importText(text);
+                    } catch (error) {
+                        this.importer.error = '读取文件失败：' + error.message;
+                    } finally {
+                        this.importer.loading = false;
+                    }
+                },
+                async importText(input) {
+                    const parsed = parseImportDoc(input);
+                    if (parsed.error) { this.importer.error = parsed.error; return; }
+                    this.importer.meta = parsed.meta;
+                    this.importer.error = '';
+                    this.importer.loading = true;
+                    try {
+                        const [templates, resources, interfaces, networks] = await Promise.all([
+                            ctx.loadTemplates().catch(() => []),
+                            ctx.loadDirectory().catch(() => []),
+                            ctx.loadInterfaces().catch(() => []),
+                            ctx.loadNetworks().catch(() => [])
+                        ]);
+                        // Placement types only exist inside one network; read them for every network so a
+                        // group whose network is resolved by name has its type candidates ready, and a
+                        // later manual network change does not need another round trip.
+                        const typesMap = {};
+                        await Promise.all((Array.isArray(networks) ? networks : []).filter((row) => id(row.id))
+                            .map(async (row) => {
+                                try { typesMap[id(row.id)] = await ctx.loadNetworkTypes(id(row.id)); }
+                                catch { typesMap[id(row.id)] = []; }
+                            }));
+                        this.importer.dirs = { templates, resources, interfaces, networks, types: typesMap };
+                        const inspected = inspectImportGroups(parsed.groups, this.importer.dirs);
+                        // Load template fields for matched templates to validate fields.
+                        const matchedTemplateIds = new Set();
+                        inspected.forEach((row) => {
+                            const dep = row.deps.find((d) => d.kind === 'template');
+                            if (dep && dep.choice) matchedTemplateIds.add(dep.choice);
+                        });
+                        const fieldTrees = {};
+                        await Promise.all([...matchedTemplateIds].map(async (tid) => {
+                            try { fieldTrees[tid] = await ctx.loadTemplateFields(tid); } catch { fieldTrees[tid] = null; }
+                        }));
+                        const checked = checkImportModuleFields(inspected, fieldTrees);
+                        this.importer.rows = checked;
+                        this.importer.selected = Object.fromEntries(checked.map((_, i) => [String(i), true]));
+                        this.importer.step = 1;
+                    } catch (error) {
+                        this.importer.error = '加载目录失败：' + error.message;
+                    } finally {
+                        this.importer.loading = false;
+                    }
+                },
+                importWanted(dep) {
+                    if (dep.kind === 'resource') return `${dep.wanted.resource || '未知'} · ${dep.wanted.remark || '无附加信息'} · ${versionText(dep.wanted.version)}`;
+                    if (dep.kind === 'interface') return [dep.wanted.api, dep.wanted.route].filter(Boolean).join(' · ');
+                    if (dep.kind === 'network') return dep.wanted.name || dep.wanted.id || '未知';
+                    if (dep.kind === 'placementType') return dep.wanted.name || dep.wanted.code || '未知';
+                    if (dep.kind === 'template') return dep.wanted.name || dep.wanted.id || '未知';
+                    return '';
+                },
+                importChosen(dep) {
+                    const option = dep.options.find((item) => item.value === dep.choice);
+                    return option ? option.label : dep.choice;
+                },
+                importMissing(row) {
+                    return (row.deps || []).filter((dep) => !dep.choice);
+                },
+                importIssues(row) {
+                    return Array.isArray(row.issues) ? row.issues : [];
+                },
+                toggleImportRow(index, checked) {
+                    this.$set(this.importer.selected, String(index), checked);
+                },
+                toggleImportAll(checked) {
+                    const sel = {};
+                    this.importer.rows.forEach((_, i) => { sel[String(i)] = checked; });
+                    this.importer.selected = sel;
+                },
+                async importPick(row, dep, value) {
+                    dep.choice = value || '';
+                    dep.editing = false;
+                    const index = this.importer.rows.indexOf(row);
+                    // A template change re-checks the module fields against the newly chosen template.
+                    if (dep.kind === 'template') {
+                        const trees = {};
+                        if (dep.choice) {
+                            try { trees[dep.choice] = await ctx.loadTemplateFields(dep.choice); }
+                            catch { trees[dep.choice] = null; }
+                        }
+                        const [checked] = checkImportModuleFields([row], trees);
+                        if (index >= 0) this.$set(this.importer.rows, index, checked);
+                        return;
+                    }
+                    // A network change rebuilds placement type candidates and clears the type choices.
+                    if (dep.kind === 'network') {
+                        const typeDeps = row.deps.filter((d) => d.kind === 'placementType');
+                        if (!value) {
+                            typeDeps.forEach((d) => { d.options = []; d.choice = ''; d.note = '请先选择联盟'; });
+                            return;
+                        }
+                        let typeRows = this.importer.dirs && this.importer.dirs.types && this.importer.dirs.types[value];
+                        if (!typeRows) {
+                            try { typeRows = await ctx.loadNetworkTypes(value); if (this.importer.dirs) this.importer.dirs.types[value] = typeRows; }
+                            catch { typeRows = []; }
+                        }
+                        const sourceNetwork = row.source && row.source.networkConfig;
+                        const rebuilt = buildPlacementTypeDeps(sourceNetwork, typeRows);
+                        typeDeps.forEach((d, i) => {
+                            const fresh = rebuilt[i] || { options: [], choice: '', note: '' };
+                            d.options = fresh.options;
+                            d.choice = fresh.choice;
+                            d.note = fresh.note;
+                        });
+                    }
+                },
+                async confirmImport() {
+                    const rows = this.importer.rows;
+                    const selected = rows.filter((_, i) => this.importer.selected[String(i)]);
+                    if (!selected.length) return;
+                    const { groups, dropped, skipped } = buildImportedGroups(selected, this.shared.groups);
+                    if (!groups.length) {
+                        this.importer.error = '没有可导入的功能组（依赖均未解析）';
+                        return;
+                    }
+                    if (dropped.length || skipped.length) {
+                        const parts = [`将导入 ${groups.length} 个功能组`];
+                        if (dropped.length) parts.push(`${dropped.length} 项依赖无法解析会被丢弃`);
+                        if (skipped.length) parts.push(`${skipped.length} 个功能组没有可导入的内容`);
+                        try {
+                            await this.$confirm(parts.join('，') + '。展开每行可查看具体缺了什么。', '确认导入',
+                                { type: 'warning', confirmButtonText: '导入', cancelButtonText: '取消' });
+                        } catch { return; }
+                    }
+                    const all = [...this.shared.groups, ...groups];
+                    if (this.persist(all)) {
+                        this.$message.success(`已导入 ${groups.length} 个功能组`);
+                        this.closeImport();
+                    }
                 },
 
                 // Editor
@@ -9095,7 +9826,7 @@ function createSdkGroupTools() {
                     editor.networksForEditorLoading = true;
                     editor.networkConfigError = '';
                     try {
-                        editor.networksForEditor = listOf(await ctx.request('sdk', '/sdk/network/all'));
+                        editor.networksForEditor = await ctx.loadNetworks();
                         const form = editor.form.networkConfig;
                         const preferred = editor.networksForEditor.find((item) => text(item.network).toLowerCase() === 'appicdsp');
                         if (!id(form.networkId) && preferred) form.networkId = String(preferred.id);
@@ -9112,8 +9843,7 @@ function createSdkGroupTools() {
                     editor.typesForEditor = [];
                     if (!id(form.networkId)) return;
                     try {
-                        editor.typesForEditor = listOf(await ctx.request('sdk', '/sdk/network/placement/type/all',
-                            { params: { network_id: form.networkId } }));
+                        editor.typesForEditor = await ctx.loadNetworkTypes(form.networkId);
                     } catch (error) {
                         editor.networkConfigError = '读取广告位类型失败：' + error.message;
                     }
@@ -9140,7 +9870,7 @@ function createSdkGroupTools() {
                     const type = this.editor.typesForEditor.find((item) => id(item.id) === id(typeId)) || null;
                     row.typeId = id(typeId);
                     row.typeName = type ? text(type.name) : '';
-                    row.typeCode = type ? text(type.type || type.value || type.placement_type_type || type.name) : '';
+                    row.typeCode = typeCodeOf(type);
                 },
                 removePlacementTemplate(row) {
                     const placements = this.editor.form.networkConfig.placements;
@@ -9505,6 +10235,10 @@ function createSdkGroupTools() {
                 async () => listOf(await request('cms', '/system/config_template/module/index', { params: { id: templateId } }))),
             loadDirectory: () => cached('directory', () => core.allRows(ctx.sdk, '/sdk/resource/index'), 60 * 1000),
             loadInterfaces: () => cached('interfaces', () => readAll(request, 'sdk', '/sdk/router/index', { keyword: '' }), 60 * 1000),
+            loadNetworks: () => cached('networks', async () => listOf(await request('sdk', '/sdk/network/all'))),
+            loadNetworkTypes: (networkId) => cached(`types:${networkId}`,
+                async () => listOf(await request('sdk', '/sdk/network/placement/type/all', { params: { network_id: networkId } }))),
+            cmsVersion: () => runtime.getCmsVersion(),
             loadSupplies: () => cached('supplies', async () => listOf(await request('sdk', '/sdk/supply/all'))),
             // One read per edit/apply session; a missing placement stays missing while the session runs.
             // Read fresh each time: an integration or placement created moments ago must be seen by the next step.
@@ -9583,6 +10317,9 @@ function createSdkGroupTools() {
         locateField, applyFieldChanges, toSaveShape,
         presetValue, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,
         normalizeGroup, loadGroups, saveGroups, summarizeGroup, summarizeClose, closable,
+        safeFileName, groupFileName, buildExportDoc, parseImportDoc, inspectImportGroups,
+        checkImportModuleFields, buildImportedGroups, buildPlacementTypeDeps, readFileText,
+        EXPORT_KIND, EXPORT_SCHEMA, MAX_IMPORT_BYTES, MAX_IMPORT_GROUPS,
         normalizeConfig, inspectBindings, inspectRemoval, inspectInterfaces, planConfig, executeConfig, actionable,
         findSdkMenu, ensureMenu, removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute,
         createApp, createGroupsPage, boot

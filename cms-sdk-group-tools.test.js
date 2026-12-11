@@ -8,6 +8,8 @@ const {
     STORAGE_KEY, PAGES, MENU_MARK, createRequest, readAll, mapLimit, buildFieldTree, uiValueOf, defaultUiValue,
     serializeValue, displayValue, applyFieldChanges, toSaveShape, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,
     normalizeGroup, loadGroups, saveGroups, summarizeGroup, summarizeClose, closable,
+    safeFileName, groupFileName, buildExportDoc, parseImportDoc, inspectImportGroups,
+    checkImportModuleFields, buildImportedGroups, EXPORT_KIND, EXPORT_SCHEMA,
     normalizeConfig, inspectBindings, inspectRemoval, inspectInterfaces, planConfig, executeConfig, actionable, findSdkMenu, ensureMenu,
     removeMenu, ensurePool, ensureRoutes, patchAddRoutes, installGuard, fixCurrentRoute, boot
 } = tools;
@@ -1239,4 +1241,201 @@ test('boot waits for the CMS app, then adds the menu, routes and tab entries, an
     enabled = false;
     tick();
     assert.equal(store.state.d2admin.menu.aside[2].children.some((item) => item[MENU_MARK]), false);
+});
+
+test('export envelope carries the kind, schema, groups and source metadata', () => {
+    const groups = [
+        { id: 'g1', name: '功能组1', remark: 'test', module: null, resources: [], interfaces: [], networkConfig: null, createdAt: 1, updatedAt: 2 },
+        { id: 'g2', name: '功能组2', remark: '', module: null, resources: [], interfaces: [], networkConfig: null, createdAt: 3, updatedAt: 4 }
+    ];
+    const doc = buildExportDoc(groups, { host: 'cms.apicmob.com', cmsVersion: '8.3.2', now: 1700000000000 });
+    assert.equal(doc.kind, EXPORT_KIND);
+    assert.equal(doc.schema, EXPORT_SCHEMA);
+    assert.equal(doc.exportedAt, '2023-11-14T22:13:20.000Z');
+    assert.equal(doc.source.host, 'cms.apicmob.com');
+    assert.equal(doc.source.cmsVersion, '8.3.2');
+    assert.equal(doc.groups.length, 2);
+    assert.deepEqual(normalizeGroup(doc.groups[0]), normalizeGroup(groups[0]));
+    assert.equal(buildExportDoc([]).groups.length, 0);
+});
+
+test('parseImportDoc accepts the envelope, storage doc, bare list or single group', () => {
+    const group = { id: 'g', name: 'test', module: null, resources: [], interfaces: [], networkConfig: null };
+    const envelope = { kind: EXPORT_KIND, schema: 1, exportedAt: '2023-11-14T22:13:20.000Z', source: { host: 'cms.apicmob.com', cmsVersion: '8.3.2' }, groups: [group] };
+    assert.equal(parseImportDoc(envelope).groups.length, 1);
+    assert.equal(parseImportDoc({ version: 1, groups: [group] }).groups.length, 1);
+    assert.equal(parseImportDoc([group]).groups.length, 1);
+    assert.equal(parseImportDoc(group).groups.length, 1);
+    assert.equal(parseImportDoc(JSON.stringify(envelope)).groups.length, 1);
+    const meta = parseImportDoc(envelope).meta;
+    assert.equal(meta.source.host, 'cms.apicmob.com');
+});
+
+test('parseImportDoc rejects wrong kind, future schema, missing names and backup files', () => {
+    assert.match(parseImportDoc({ kind: 'other', groups: [] }).error, /不是功能组导出文件/);
+    assert.match(parseImportDoc({ kind: EXPORT_KIND, schema: 999, groups: [] }).error, /格式 999/);
+    const result = parseImportDoc({ groups: [{ id: 'g', name: 'ok' }, { id: 'x' }] });
+    assert.equal(result.groups.length, 1);
+    assert.equal(result.skipped.length, 1);
+    assert.match(result.skipped[0].reason, /缺少功能组名称/);
+    assert.match(parseImportDoc('{oops').error, /不是有效的 JSON/);
+    assert.match(parseImportDoc({ savedAt: '2023-11-14', configId: '10' }).error, /模组备份文件/);
+    assert.match(parseImportDoc({ random: true }).error, /不是功能组导出格式/);
+    assert.match(parseImportDoc({ groups: [] }).error, /没有可导入的功能组/);
+});
+
+test('inspectImportGroups matches template by name, resource by key+version, interface by api+route', () => {
+    const dirs = {
+        templates: [{ id: '10', name: '开屏模板' }, { id: '11', name: '信息流' }],
+        resources: [
+            { id: '20', resource: 'banner', remark: 'v1', resource_ver: '01', status: 'active' },
+            { id: '21', resource: 'banner', remark: 'v1', resource_ver: '02', status: 'active' },
+            { id: '22', resource: 'icon', remark: '', resource_ver: '1.0', status: 'deleted' }
+        ],
+        interfaces: [{ id: '30', api: 'ad_request', route: '/ad', domain_group: 'A' }, { id: '31', api: 'click', route: '/click', domain_group: '' }],
+        networks: [{ id: '40', name: 'APPICDSP', network: 'appicdsp' }],
+        types: { '40': [{ id: '50', name: '开屏', type: 'splash', value: 'splash' }] }
+    };
+    const groups = [{
+        name: 'test', remark: '',
+        module: { templateId: '99', templateName: '开屏模板', fields: [{ path: ['ad', 'enable'], names: ['开关'], type: 'switch', value: '1' }] },
+        resources: [{ channel: 'resource', resource: 'banner', remark: 'v1', targetId: '999', target: { id: '999', resource: 'banner', resource_ver: '02' } }],
+        interfaces: [{ id: '888', api: 'ad_request', route: '/ad', name: '', domain_group: '' }],
+        networkConfig: { networkId: '777', networkName: 'APPICDSP', placements: [{ nameTemplate: 'splash', placementIdTemplate: 'splash_001', typeId: '666', typeName: '开屏', typeCode: 'splash', width: 1080, height: 1920 }] }
+    }];
+    const inspected = inspectImportGroups(groups, dirs);
+    assert.equal(inspected.length, 1);
+    const row = inspected[0];
+    assert.equal(row.deps.length, 5);
+    assert.equal(row.deps.find((d) => d.kind === 'template').choice, '10');
+    const resourceDep = row.deps.find((d) => d.kind === 'resource');
+    assert.equal(resourceDep.choice, '21');
+    assert.equal(resourceDep.options.some((option) => option.value === '22'), false, 'deleted 辅料 is not a candidate');
+    assert.equal(row.deps.find((d) => d.kind === 'interface').choice, '30');
+    assert.equal(row.deps.find((d) => d.kind === 'network').choice, '40');
+    assert.equal(row.deps.find((d) => d.kind === 'placementType').choice, '50');
+});
+
+test('inspectImportGroups leaves choice empty when versions are missing or matches are ambiguous', () => {
+    const dirs = {
+        templates: [{ id: '10', name: 'T1' }, { id: '11', name: 'T1' }],
+        resources: [{ id: '20', resource: 'banner', remark: '', resource_ver: '01', status: 'active' }],
+        interfaces: [{ id: '30', api: 'ad', route: '/ad', domain_group: 'A' }, { id: '31', api: 'ad', route: '/ad', domain_group: 'B' }],
+        networks: [], types: {}
+    };
+    const groups = [{
+        name: 'test', module: { templateId: '1', templateName: 'T1', fields: [{ path: ['a'], names: ['A'], type: 'string', value: 'v' }] },
+        resources: [{ channel: 'resource', resource: 'banner', remark: '', targetId: '1', target: { resource_ver: '99' } }],
+        interfaces: [{ id: '1', api: 'ad', route: '/ad', domain_group: '' }]
+    }];
+    const inspected = inspectImportGroups(groups, dirs);
+    const templateDep = inspected[0].deps.find((d) => d.kind === 'template');
+    assert.equal(templateDep.choice, '');
+    const resourceDep = inspected[0].deps.find((d) => d.kind === 'resource');
+    assert.equal(resourceDep.choice, '');
+    assert.match(resourceDep.note, /没有版本/);
+    const interfaceDep = inspected[0].deps.find((d) => d.kind === 'interface');
+    assert.equal(interfaceDep.choice, '');
+    assert.match(interfaceDep.note, /2 个相同接口/);
+});
+
+test('checkImportModuleFields drops missing or type-changed fields and reports them', () => {
+    const inspections = [{
+        name: 'test', issues: [], module: { templateId: '10', templateName: 'T', fields: [
+            { path: ['ad', 'enable'], names: ['开关'], type: 'switch', value: '1' },
+            { path: ['ad', 'timeout'], names: ['超时'], type: 'number', value: '5000' },
+            { path: ['missing'], names: ['不存在'], type: 'string', value: 'x' }
+        ], fieldIssues: [], unverified: true },
+        deps: [{ kind: 'template', slot: '', choice: '10', options: [{ value: '10', row: { id: '10', name: 'T' } }] }]
+    }];
+    const fieldTrees = { '10': [{ name: '广告', export: 'ad', type: 'object', children: [
+        { name: '开关', export: 'enable', type: 'switch' },
+        { name: '超时', export: 'timeout', type: 'string' }
+    ] }] };
+    const checked = checkImportModuleFields(inspections, fieldTrees);
+    assert.equal(checked[0].module.fields.length, 1);
+    assert.equal(checked[0].module.fields[0].path.join('/'), 'ad/enable');
+    assert.equal(checked[0].module.fieldIssues.length, 2);
+    assert.match(checked[0].module.fieldIssues.join(';'), /超时/);
+    assert.match(checked[0].module.fieldIssues.join(';'), /不存在/);
+    assert.equal(checked[0].module.templateName, 'T');
+});
+
+test('re-checking after picking a template restores the fields the first pass dropped', () => {
+    const inspections = [{
+        name: 'test', issues: [], module: null,
+        source: { module: { templateId: '1', templateName: 'T', fields: [{ path: ['a'], names: ['A'], type: 'string', value: 'v' }] },
+            resources: [], interfaces: [], networkConfig: null },
+        deps: [{ kind: 'template', slot: '', choice: '', options: [{ value: '10', row: { id: '10', name: 'T' } }], editing: false }]
+    }];
+    const first = checkImportModuleFields(inspections, {});
+    assert.equal(first[0].module, null);
+    assert.match(first[0].issues.join(' '), /未选择模组模板/);
+    first[0].deps[0].choice = '10';
+    const second = checkImportModuleFields(first, { '10': [{ name: 'A', export: 'a', type: 'string' }] });
+    assert.equal(second[0].module.fields.length, 1);
+    assert.equal(second[0].module.fields[0].value, 'v');
+    assert.equal(second[0].module.templateId, '10');
+    assert.equal(second[0].issues.length, 0, 'the stale module warning is cleared');
+});
+
+test('buildImportedGroups generates new ids, deduplicates names and keeps resolved modules', () => {
+    const inspections = [
+        { name: 'test', remark: 'r', source: { module: { fields: [{ path: ['a'], type: 'string' }] }, resources: [], interfaces: [], networkConfig: null },
+          module: { templateId: '10', templateName: 'T', fields: [{ path: ['a'], names: ['A'], type: 'string', value: 'v' }] },
+          deps: [{ kind: 'template', slot: '', choice: '10', options: [{ value: '10', row: { id: '10', name: 'T' } }] }] },
+        { name: 'test', remark: '', source: { module: null, resources: [], interfaces: [{ id: '1', api: 'ad' }], networkConfig: null },
+          module: null,
+          deps: [{ kind: 'interface', slot: '0', choice: '30', options: [{ value: '30', row: { id: '30', api: 'ad', route: '/ad', name: '备注', domain_group: 'A', timeout: 500 } }] }] },
+        { name: 'test', remark: '', source: { module: null, resources: [], interfaces: [], networkConfig: null },
+          module: null, deps: [] }
+    ];
+    const existing = [{ name: 'test' }];
+    const { groups, dropped, skipped } = buildImportedGroups(inspections, existing, 1700000000000);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].name, 'test（导入）');
+    assert.equal(groups[1].name, 'test（导入 2）');
+    assert.notEqual(groups[0].id, groups[1].id);
+    assert.equal(groups[0].createdAt, 1700000000000);
+    assert.equal(groups[0].module.templateId, '10');
+    assert.equal(groups[0].module.fields[0].value, 'v');
+    assert.equal(groups[1].interfaces.length, 1);
+    assert.equal(groups[1].interfaces[0].id, '30');
+    assert.equal(dropped.length, 0);
+    assert.equal(skipped.length, 1, 'a group with nothing importable is skipped');
+    assert.equal(groups.every((group) => normalizeGroup(group) !== null), true);
+});
+
+test('buildImportedGroups drops groups that resolve to nothing and reports what was dropped', () => {
+    const inspections = [{
+        name: 'empty', remark: '', source: { module: null,
+            resources: [{ channel: 'resource', resource: 'x', remark: '', targetId: '1' }],
+            interfaces: [{ id: '1', api: 'test' }], networkConfig: null },
+        module: null,
+        deps: [{ kind: 'resource', slot: '0', choice: '', options: [] }, { kind: 'interface', slot: '0', choice: '', options: [] }]
+    }];
+    const { groups, dropped, skipped } = buildImportedGroups(inspections, []);
+    assert.equal(groups.length, 0);
+    assert.equal(skipped.length, 1);
+    assert.equal(skipped[0].name, 'empty');
+    assert.equal(dropped.length, 2);
+    assert.match(dropped[0].what, /辅料/);
+    assert.match(dropped[1].what, /接口/);
+});
+
+test('groupFileName sanitizes names and adds a timestamp', () => {
+    assert.equal(groupFileName('开屏广告', '2023-11-14T22:13:20.000Z'), '功能组-开屏广告-20231114-221320.json');
+    assert.equal(groupFileName('a/b:c*d', '2023-11-14T22:13:20.000Z'), '功能组-a_b_c_d-20231114-221320.json');
+    assert.match(groupFileName('a'.repeat(100), '2023-11-14T22:13:20.000Z'), /^功能组-a{60}-/);
+});
+
+test('export and import helpers do not mutate their input', () => {
+    const groups = [{ id: 'g', name: 'test', module: null, resources: [], interfaces: [], networkConfig: null }];
+    const original = JSON.stringify(groups);
+    buildExportDoc(groups, {});
+    assert.equal(JSON.stringify(groups), original);
+    const parsed = parseImportDoc({ groups });
+    assert.equal(JSON.stringify(groups), original);
+    inspectImportGroups(parsed.groups, { templates: [], resources: [], interfaces: [], networks: [], types: {} });
+    assert.equal(JSON.stringify(groups), original);
 });

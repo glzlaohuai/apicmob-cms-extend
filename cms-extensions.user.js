@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.10.0
+// @version      1.10.1
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions() {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.10.0';
+    const VERSION = '1.10.1';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -8980,6 +8980,10 @@ function createSdkGroupTools() {
         .apicmob-gt-apply__summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
         .apicmob-gt-steps { margin-bottom: 14px; }
         .apicmob-gt-scope .el-form-item { margin-bottom: 10px; }
+        .apicmob-gt-select-all { position: sticky; top: 0; z-index: 1; background: #fff; border-bottom: 1px solid #ebeef5; }
+        .apicmob-gt-select-all:hover { background: #f5f7fa; }
+        .apicmob-gt-select-all .el-checkbox { display: flex; align-items: center; padding: 0 20px; line-height: 36px; }
+        .apicmob-gt-select-all .el-checkbox__label { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 14px; }
         .apicmob-gt-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; color: #606266; font-size: 13px; }
         .apicmob-gt-progress .el-progress { flex: 1; }
         .apicmob-gt-op { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -9377,12 +9381,6 @@ function createSdkGroupTools() {
           <el-alert type="warning" show-icon :closable="false" class="apicmob-gt-alert" :title="closeHint" />
         </template>
         <el-form inline size="small" class="apicmob-gt-scope" @submit.native.prevent>
-          <el-form-item label="媒体">
-            <el-select v-model="session.supplyIds" multiple collapse-tags filterable clearable placeholder="选择媒体，可多选" :loading="session.suppliesLoading" style="width: 200px" @change="onSupplyChange">
-              <el-option v-for="item in session.supplies" :key="item.id" :label="item.name || ('媒体 ' + item.id)" :value="String(item.id)" />
-            </el-select>
-            <el-button type="text" :disabled="!session.supplies.length || session.supplyIds.length === session.supplies.length" @click="selectAllSupplies">全选媒体</el-button>
-          </el-form-item>
           <el-form-item label="系统">
             <el-select v-model="session.os" style="width: 110px" placeholder="全部" @change="onOsChange">
               <el-option label="全部" value="" />
@@ -9390,11 +9388,31 @@ function createSdkGroupTools() {
               <el-option label="iOS" value="ios" />
             </el-select>
           </el-form-item>
-          <el-form-item label="应用">
-            <el-select v-model="session.appIds" multiple collapse-tags filterable clearable placeholder="选择应用，可多选" :disabled="!session.supplyIds.length" :loading="session.appsLoading" style="width: 270px" @change="onAppsChange">
-              <el-option v-for="item in filteredApps" :key="item.id" :label="appLabel(item)" :value="item.id" />
+          <el-form-item label="媒体">
+            <el-select v-model="session.supplyIds" multiple collapse-tags filterable clearable reserve-keyword placeholder="选择媒体，可多选"
+              :loading="session.suppliesLoading" style="width: 240px" @change="onSupplyChange"
+              :filter-method="query => session.supplyQuery = query" @visible-change="session.supplyQuery = ''">
+              <li v-if="supplyMenu.options.length" class="apicmob-gt-select-all" @mousedown.prevent @click.stop>
+                <el-checkbox :value="supplyMenu.all" :indeterminate="supplyMenu.some" @change="selectAllSupplies">
+                  {{ session.supplyQuery ? '全选搜索结果' : '全选媒体' }}
+                  <span class="apicmob-gt-sub">{{ supplyMenu.count }} / {{ supplyMenu.options.length }}</span>
+                </el-checkbox>
+              </li>
+              <el-option v-for="item in supplyMenu.options" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
-            <el-button type="text" :disabled="!filteredApps.length" @click="selectAllApps">全选应用</el-button>
+          </el-form-item>
+          <el-form-item label="应用">
+            <el-select v-model="session.appIds" multiple collapse-tags filterable clearable reserve-keyword placeholder="选择应用，可多选"
+              :disabled="!session.supplyIds.length" :loading="session.appsLoading" style="width: 330px" @change="onAppsChange"
+              :filter-method="query => session.appQuery = query" @visible-change="session.appQuery = ''">
+              <li v-if="appMenu.options.length" class="apicmob-gt-select-all" @mousedown.prevent @click.stop>
+                <el-checkbox :value="appMenu.all" :indeterminate="appMenu.some" @change="selectAllApps">
+                  {{ session.appQuery ? '全选搜索结果' : '全选应用' }}
+                  <span class="apicmob-gt-sub">{{ appMenu.count }} / {{ appMenu.options.length }}</span>
+                </el-checkbox>
+              </li>
+              <el-option v-for="item in appMenu.options" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
           </el-form-item>
           <el-form-item>
             <el-input v-model="session.keyword" size="small" clearable prefix-icon="el-icon-search" placeholder="配置、ID、媒体或应用" style="width: 200px" />
@@ -9566,12 +9584,37 @@ function createSdkGroupTools() {
     function createSession(group, mode = 'apply') {
         return {
             visible: true, group, mode: mode === 'close' ? 'close' : 'apply', closeAllPlacements: false, step: 0,
-            supplies: [], suppliesLoading: false, supplyIds: [], os: '',
-            apps: [], appsLoading: false, appIds: [],
+            supplies: [], suppliesLoading: false, supplyIds: [], supplyQuery: '', os: '',
+            apps: [], appsLoading: false, appIds: [], appQuery: '',
             configs: [], configsLoading: false, configsError: '', excluded: {}, selected: {}, keyword: '', generation: 0,
             preview: { loading: false, done: 0, total: 0, rows: [], error: '' }, onlyChanges: false,
             run: { running: false, stopRequested: false, done: 0, total: 0, finished: false, error: '' }
         };
+    }
+
+    // Use the same matched rows for rendering and selection. The checkbox is not an option ID.
+    function scopeMenu(rows, labelOf, query, selectedIds) {
+        const term = text(query).toLowerCase();
+        const selected = new Set(selectedIds);
+        const options = [];
+        let count = 0;
+        for (const row of rows) {
+            const label = labelOf(row);
+            if (term && !label.toLowerCase().includes(term)) continue;
+            const value = id(row.id);
+            options.push({ label, value });
+            if (selected.has(value)) count++;
+        }
+        return { options, count, all: count > 0 && count === options.length, some: count > 0 && count < options.length };
+    }
+
+    function toggleMenuSelection(selectedIds, options, checked) {
+        const selected = new Set(selectedIds);
+        for (const { value } of options) {
+            if (checked) selected.add(value);
+            else selected.delete(value);
+        }
+        return [...selected];
     }
 
     function createGroupsPage(ctx) {
@@ -9646,6 +9689,14 @@ function createSdkGroupTools() {
                     const session = this.session;
                     if (!session) return [];
                     return session.os ? session.apps.filter((app) => app.os === session.os) : session.apps;
+                },
+                supplyMenu() {
+                    const { supplies, supplyQuery, supplyIds } = this.session;
+                    return scopeMenu(supplies, (row) => text(row.name) || `媒体 ${row.id}`, supplyQuery, supplyIds);
+                },
+                appMenu() {
+                    const { appQuery, appIds } = this.session;
+                    return scopeMenu(this.filteredApps, this.appLabel, appQuery, appIds);
                 },
                 visibleConfigs() {
                     const session = this.session;
@@ -10398,8 +10449,8 @@ function createSdkGroupTools() {
                         session.suppliesLoading = false;
                     }
                 },
-                selectAllSupplies() {
-                    this.session.supplyIds = this.session.supplies.map((supply) => id(supply.id));
+                selectAllSupplies(checked = true) {
+                    this.session.supplyIds = toggleMenuSelection(this.session.supplyIds, this.supplyMenu.options, checked);
                     return this.onSupplyChange();
                 },
                 async onSupplyChange() {
@@ -10408,6 +10459,7 @@ function createSdkGroupTools() {
                     const generation = ++session.generation;
                     session.apps = [];
                     session.appIds = [];
+                    session.appQuery = '';
                     session.configs = [];
                     session.selected = {};
                     session.excluded = {};
@@ -10442,8 +10494,8 @@ function createSdkGroupTools() {
                     ctx.win.clearTimeout(this.appsTimer);
                     this.appsTimer = ctx.win.setTimeout(() => this.loadConfigs(), 350);
                 },
-                selectAllApps() {
-                    this.session.appIds = this.filteredApps.map((app) => app.id);
+                selectAllApps(checked = true) {
+                    this.session.appIds = toggleMenuSelection(this.session.appIds, this.appMenu.options, checked);
                     this.onAppsChange();
                 },
                 async loadConfigs() {

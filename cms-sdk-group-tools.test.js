@@ -305,6 +305,48 @@ const scopeApps = [
 const scopeGroup = { id: 'g', name: '示例', resources: [], interfaces: [], networkConfig: { networkId: 'n', placements: [] } };
 const configPage = ({ params }) => page([{ id: 'c' + params.supply_app_id, type: 3, status: 'active', supply_app_id: params.supply_app_id }]);
 
+test('dropdown select-all tracks partial selections and toggles only matching media and apps', async () => {
+    const { ctx } = makeCtx({
+        '/sdk/supply/app/all': () => page(scopeApps),
+        '/sdk/config/all': configPage,
+        '/sdk/config/version/select': () => page([])
+    });
+    const { vm, flush } = groupsPage(ctx, scopeSupplies);
+    await vm.openApply(scopeGroup, 'close');
+    const session = vm.session;
+    session.supplyIds = ['1'];
+    assert.equal(vm.supplyMenu.some, true);
+    session.supplyQuery = '乙';
+    assert.equal(vm.supplyMenu.count, 0);
+    await vm.selectAllSupplies(true);
+    assert.deepEqual(session.supplyIds, ['1', '2']);
+    assert.equal(vm.supplyMenu.all, true);
+    await vm.selectAllSupplies(false);
+    assert.deepEqual(session.supplyIds, ['1']);
+    session.supplyQuery = '';
+    await vm.selectAllSupplies(true);
+    session.os = 'android';
+    vm.selectAllApps(true);
+    assert.deepEqual(session.appIds, ['3', '4']);
+    session.appQuery = '乙';
+    assert.equal(vm.appMenu.options.length, 1);
+    assert.equal(vm.appMenu.all, true);
+    vm.selectAllApps(false);
+    await flush();
+    assert.deepEqual(session.appIds, ['3']);
+    assert.deepEqual(session.configs.map((row) => row.appId), ['3']);
+    session.appQuery = 'iOS';
+    assert.equal(vm.appMenu.options.length, 0);
+    assert.equal(vm.appMenu.all, false);
+    session.appQuery = '';
+    assert.equal(vm.appMenu.some, true);
+    assert.equal(vm.appMenu.count, 1);
+    vm.selectAllApps(false);
+    await flush();
+    assert.deepEqual(session.appIds, []);
+    assert.equal(vm.selectedCount, 0);
+});
+
 test('全选媒体 and 系统 scope the app picker, configuration selection and preview for 应用', async () => {
     const { ctx, calls } = makeCtx({
         '/sdk/supply/app/all': () => page(scopeApps),

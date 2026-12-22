@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const tools = require('./src/features/sdk-group-tools');
+const resourceCore = require('./src/features/sdk-resource-replace');
 
 const {
     STORAGE_KEY, PAGES, MENU_MARK, createRequest, readAll, mapLimit, buildFieldTree, uiValueOf, defaultUiValue,
@@ -263,9 +264,10 @@ test('saved 功能组 survive a reload and corrupted entries are dropped', () =>
 });
 
 test('config rows keep the module link and treat a zero module id as unbound', () => {
-    const app = { id: 3, name: 'App' };
+    const app = { id: 3, name: 'App', supplyId: 's1', supplyName: '媒体', os: 'android' };
     assert.deepEqual(normalizeConfig({ id: 10, name: 'c', type: 3, status: 'active', module_config_id: 55, module_config_name: 'm' }, app),
-        { key: '10', id: '10', name: 'c', type: 3, status: 'active', moduleId: '55', moduleName: 'm', appId: '3', appName: 'App' });
+        { key: '10', id: '10', name: 'c', type: 3, status: 'active', moduleId: '55', moduleName: 'm', appId: '3', appName: 'App',
+            supplyId: 's1', supplyName: '媒体', os: 'android' });
     assert.equal(normalizeConfig({ id: 11, type: 3, module_config_id: 0 }, app).moduleId, '');
 });
 
@@ -283,7 +285,156 @@ function makeCtx(handlers, core) {
     return { ctx, calls, expireLogin: () => { auth = true; } };
 }
 
-const config = { key: '10', id: '10', name: '活跃配置', type: 3, status: 'active', moduleId: '55', moduleName: '模组', appId: '3', appName: 'App' };
+const config = { key: '10', id: '10', name: '活跃配置', type: 3, status: 'active', moduleId: '55', moduleName: '模组', appId: '3', appName: 'App', supplyId: 's1' };
+
+function groupsPage(ctx, supplies = []) {
+    let pending;
+    const win = { clearTimeout() { pending = null; }, setTimeout(fn) { pending = fn; } };
+    Object.assign(ctx, { win, state: { session: null }, loadSupplies: async () => supplies, resetAuth() {} });
+    const def = tools.createGroupsPage(ctx);
+    const vm = { ...def.data(), ...def.methods, $nextTick() {}, $notify() {}, $confirm: async (msg) => { vm.confirmation = msg; } };
+    for (const [key, get] of Object.entries(def.computed)) Object.defineProperty(vm, key, { get });
+    return { vm, flush: () => pending?.() };
+}
+
+const scopeSupplies = [{ id: 1, name: '甲' }, { id: '2', name: '乙' }];
+const scopeApps = [
+    { id: 3, supply_id: 1, name: '同名', os: 'Android' }, { id: 4, supply_id: '2', name: '同名', os: 'android' },
+    { id: 5, supply_id: '2', name: 'iPhone', os: 'iOS' }, { id: 6, supply_id: '9', name: '其他', os: 'ios' }
+];
+const scopeGroup = { id: 'g', name: '示例', resources: [], interfaces: [], networkConfig: { networkId: 'n', placements: [] } };
+const configPage = ({ params }) => page([{ id: 'c' + params.supply_app_id, type: 3, status: 'active', supply_app_id: params.supply_app_id }]);
+
+test('全选媒体 and 系统 scope the app picker, configuration selection and preview for 应用', async () => {
+    const { ctx, calls } = makeCtx({
+        '/sdk/supply/app/all': () => page(scopeApps),
+        '/sdk/config/all': configPage,
+        '/sdk/config/version/select': () => page([])
+    });
+    const { vm, flush } = groupsPage(ctx, scopeSupplies);
+    await vm.openApply(scopeGroup);
+    const session = vm.session;
+    session.supplyIds = ['1'];
+    await vm.onSupplyChange();
+    assert.deepEqual(calls[0].params, { supply_id: '1' });
+    assert.deepEqual(vm.filteredApps.map((row) => row.id), ['3']);
+    await vm.selectAllSupplies();
+    assert.deepEqual(session.supplyIds, ['1', '2']);
+    assert.deepEqual(vm.filteredApps.map((row) => row.id), ['3', '4', '5']);
+    assert.deepEqual(session.appIds, []);
+    vm.selectAllApps();
+    await flush();
+    assert.equal(vm.selectedCount, 3);
+    session.os = 'android';
+    vm.onOsChange();
+    assert.deepEqual(session.appIds, ['3', '4']);
+    assert.equal(vm.selectedCount, 2);
+    await flush();
+    assert.deepEqual(vm.configTree.map((row) => [row.supplyName, row.os]), [['甲', 'android'], ['乙', 'android']]);
+    assert.match(vm.appLabel(vm.filteredApps[0]), /同名.*Android.*甲/);
+    session.os = 'ios';
+    vm.onOsChange();
+    vm.selectAllApps();
+    await flush();
+    assert.deepEqual(session.appIds, ['5']);
+    await vm.startPreview();
+    assert.deepEqual(session.preview.rows.map((row) => [row.config.id, row.config.supplyId, row.config.os]), [['c5', '2', 'ios']]);
+    assert.equal(calls.filter(({ path }) => path === '/sdk/supply/app/all').length, 2);
+});
+
+test('全选媒体 keeps the correct supply on concurrent close previews, writes and readback for each app', async () => {
+    const writes = [];
+    const { ctx, calls } = makeCtx({
+        '/sdk/supply/app/all': () => page(scopeApps),
+        '/sdk/config/all': configPage,
+        '/sdk/config/version/select': () => page([]),
+        '/sdk/network/app/index': () => page([3, 4].map((app) => ({ id: 'na' + app, network_id: 'n', supply_app_id: app }))),
+        '/sdk/network/placement/index': ({ params }) => page([{ id: 'p' + params.network_app_id.slice(2),
+            network_id: 'n', network_app_id: params.network_app_id, status: 'suspend' }]),
+        '/sdk/integration/index': ({ params }) => {
+            const app = params.supply_app_id;
+            const key = 'i' + app;
+            return page([{ id: key, supply_id: app === '3' ? 1 : 2, supply_app_id: app, supply_placement_id: 's' + app,
+                status: writes.includes(key) ? 'suspend' : 'active' }]);
+        },
+        '/sdk/integration/detail/list': ({ params }) => ({ result: [
+            { cohort_placement_list: [{ network_placement_id: 'p' + params.id.slice(1), status: 'active' }] }
+        ] }),
+        '/sdk/integration/status/update': ({ data }) => { writes.push(data.id); return { code: 200 }; }
+    }, resourceCore);
+    const { vm, flush } = groupsPage(ctx, scopeSupplies);
+    await vm.openApply(scopeGroup, 'close');
+    vm.session.closeAllPlacements = true;
+    vm.session.os = 'android';
+    await vm.selectAllSupplies();
+    vm.selectAllApps();
+    await flush();
+    await vm.startPreview();
+    assert.equal(vm.previewStats.change, 2);
+    assert.deepEqual(writes, []);
+    await vm.startRun();
+    assert.deepEqual(writes, ['i3', 'i4']);
+    assert.match(vm.confirmation, /2 个媒体、2 个应用（Android）/);
+    assert.equal(vm.runCounts.success, 2);
+    const queries = calls.filter(({ path }) => path === '/sdk/integration/index').map(({ params }) => params);
+    assert.equal(queries.length, 6);
+    assert.ok(queries.every((q) => q.supply_id === (q.supply_app_id === '3' ? '1' : '2')));
+    assert.deepEqual(calls.filter(({ path }) => path === '/sdk/config/all').map(({ params }) => params.supply_app_id), ['3', '4']);
+});
+
+test('switching systems while configs are loading excludes the previous system from preview', async () => {
+    let finishAndroid;
+    const { ctx } = makeCtx({
+        '/sdk/supply/app/all': () => page(scopeApps),
+        '/sdk/config/all': ({ params }) => params.supply_app_id === '3'
+            ? new Promise((resolve) => { finishAndroid = () => resolve(configPage({ params })); })
+            : configPage({ params }),
+        '/sdk/config/version/select': () => page([])
+    });
+    const { vm, flush } = groupsPage(ctx, scopeSupplies);
+    await vm.openApply(scopeGroup);
+    await vm.selectAllSupplies();
+    vm.selectAllApps();
+    const previous = flush();
+    vm.session.os = 'ios';
+    vm.onOsChange();
+    await vm.startPreview();
+    assert.equal(vm.session.step, 0);
+    await flush();
+    finishAndroid();
+    await previous;
+    await vm.startPreview();
+    assert.deepEqual(vm.session.preview.rows.map(({ config }) => config.appId), ['5']);
+});
+
+test('changing media discards stale reads and refuses ambiguous apps or foreign configs', async () => {
+    let resolveApps;
+    const { ctx } = makeCtx({
+        '/sdk/supply/app/all': ({ params }) => params.supply_id === '1' ? new Promise((resolve) => { resolveApps = resolve; })
+            : params.supply_id === '2' ? page(scopeApps) : page([...scopeApps, { ...scopeApps[0], supply_id: '2' }]),
+        '/sdk/config/all': () => page([{ id: 22, type: 3, status: 'active', supply_app_id: '3' }])
+    });
+    const { vm, flush } = groupsPage(ctx, scopeSupplies);
+    await vm.openApply(scopeGroup);
+    vm.session.supplyIds = ['1'];
+    const slow = vm.onSupplyChange();
+    vm.session.supplyIds = ['2'];
+    await vm.onSupplyChange();
+    resolveApps(page(scopeApps));
+    await slow;
+    assert.deepEqual(vm.filteredApps.map((row) => row.id), ['4', '5']);
+    vm.selectAllApps();
+    await flush();
+    assert.match(vm.session.configsError, /应用归属不符/);
+    assert.equal(vm.selectedCount, 0);
+    await vm.selectAllSupplies();
+    assert.match(vm.session.configsError, /应用 ID 缺失或重复/);
+    assert.deepEqual(vm.filteredApps, []);
+    vm.session.supplyIds = [];
+    await vm.onSupplyChange();
+    assert.deepEqual(vm.session.appIds, []);
+    assert.equal(vm.session.configsError, '');
+});
 
 test('module fields are written with the module edit payload, then read back', async () => {
     let stored = moduleTree();
@@ -585,7 +736,6 @@ test('集成位置 pre-check skips apps without a system or bundle id', async ()
         '/sdk/supply/all': () => page([{ id: 's1', publisher_id: 'pub1' }]),
         '/sdk/supply/app/all': () => page([{ id: 3, name: 'App', os: 'android', bundle_id: '' }])
     });
-    ctx.supplyId = 's1';
     const planned = await planConfig(ctx, group, config);
     assert.deepEqual(planned.map((op) => [op.kind, op.status]), [['network', 'skip']]);
     assert.match(planned[0].message, /缺少系统或包名/);
@@ -657,7 +807,6 @@ test('集成位置 creates an internal private placement, prices and binds the n
             return { code: 200 };
         }
     });
-    ctx.supplyId = 's1';
     ctx.loadSspPlacements = async () => sspPlacements;
     ctx.loadIntegrations = async (appId, placementId) => integrations.filter((row) => String(row.supply_placement_id) === String(placementId));
 
@@ -729,7 +878,6 @@ test('集成位置 adds an integration only for an existing placement without on
             return { code: 200 };
         }
     });
-    ctx.supplyId = 's1';
     ctx.wait = async () => {};
     ctx.loadSspPlacements = async () => sspPlacements;
     ctx.loadIntegrations = async () => [];
@@ -767,7 +915,6 @@ test('集成位置 binds a paused placement first and reports an enable that CMS
         // CMS answers an empty 200 and leaves the placement paused.
         '/sdk/network/placement/status/update': () => { writes.push('enable'); return { code: 200, empty: true }; }
     });
-    ctx.supplyId = 's1';
     ctx.loadSspPlacements = async () => [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
     ctx.loadIntegrations = async () => [{ id: 'i1', supply_placement_id: 'sp1' }];
 
@@ -810,7 +957,6 @@ test('集成位置 turns a paused integration back on before enabling the networ
             return { code: 200, empty: true };
         }
     });
-    ctx.supplyId = 's1';
     ctx.loadSspPlacements = async () => [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
     ctx.loadIntegrations = async () => [integration];
 
@@ -931,7 +1077,6 @@ function closeFixture({ placementStatus = 'active', integrationStatus = 'active'
             return { code: 200, empty: true };
         }
     });
-    ctx.supplyId = 's1';
     // feed-id was never set up for this app: nothing to close there.
     ctx.loadSspPlacements = async () => [{ id: 'sp1', placement_id: 'home-id', publisher_app_id: '3' }];
     ctx.loadIntegrations = async (appId, supplyPlacementId) => (supplyPlacementId === 'sp1' ? [state.integration] : []);
@@ -972,6 +1117,226 @@ test('关闭功能 reports a status CMS does not take and refuses unknown states
     const planned = await planConfig(unknown.ctx, unknown.group, config, 'close');
     assert.deepEqual(planned.map((op) => [op.status, op.message]), [['error', '联盟位置 home-id 状态未知（pending）']]);
     assert.equal(unknown.writes.length, 0);
+});
+
+function allPlacementsFixture({ ignoredId } = {}) {
+    const group = { resources: [], interfaces: [], networkConfig: {
+        networkId: 'nw', networkName: 'DSP', placements: [{ nameTemplate: 'home', placementIdTemplate: 'home-id' }]
+    } };
+    const apps = [
+        { id: 'a1', network_id: 'nw', supply_app_id: 3 },
+        { id: 'a2', network_id: 'nw', supply_app_id: '3' },
+        { id: 'a3', network_id: 'nw', supply_app_id: 4 },
+        { id: 'a4', network_id: 'foreign', supply_app_id: 3 }
+    ];
+    const placements = [
+        { id: 41, network_id: 'nw', network_app_id: 'a1', status: 'active' },
+        { id: 42, network_id: 'nw', network_app_id: 'a1', placement_id: 'unrelated', status: 'active' },
+        { id: 43, network_id: 'nw', network_app_id: 'a1', status: 'suspend' },
+        { id: 44, network_id: 'nw', network_app_id: 'a2', status: 'active' }
+    ];
+    const integrations = [];
+    const channels = {};
+    const integrationWrites = [];
+    function addIntegration(key, lists) {
+        integrations.push({ id: key, supply_id: 's1', supply_app_id: 3, supply_placement_id: 'sp-' + key, status: 'active' });
+        channels[key] = lists.map((bindings, i) => ({
+            id: 'channel-' + i, integration_id: key, cohort_id: i || '', status: 'active',
+            cohort_placement_list: bindings.map(([placement, status = 'active']) => ({ network_placement_id: placement, status }))
+        }));
+    }
+    const writes = [];
+    const { ctx, calls } = makeCtx({
+        '/sdk/integration/index': ({ params }) => {
+            assert.equal(params.supply_id, 's1');
+            assert.equal(params.supply_app_id, '3');
+            return page(integrations.filter((row) => !params.supply_placement_id || row.supply_placement_id === params.supply_placement_id));
+        },
+        '/sdk/integration/detail/list': ({ params }) => ({ result: channels[params.id] }),
+        '/sdk/integration/status/update': ({ data }) => {
+            integrationWrites.push(data);
+            integrations.find((row) => row.id === data.id).status = data.status;
+            return { code: 200 };
+        },
+        '/sdk/network/app/index': ({ params }) => {
+            assert.equal(params.network_id, 'nw');
+            return page(apps);
+        },
+        '/sdk/network/placement/index': ({ params }) => {
+            assert.equal(params.network_id, 'nw');
+            assert.ok(['a1', 'a2'].includes(params.network_app_id));
+            assert.ok(!params.keyword);
+            const rows = placements.filter((row) => row.network_app_id === params.network_app_id);
+            return page(rows.slice((params.page - 1) * params.size, params.page * params.size), rows.length);
+        },
+        '/sdk/network/placement/status/update': ({ data }) => {
+            writes.push(data);
+            if (data.id !== ignoredId) placements.find((row) => String(row.id) === data.id).status = data.status;
+            return { code: 200, empty: true };
+        }
+    }, resourceCore);
+    return { ctx, calls, group, apps, placements, writes, addIntegration, channels, integrations, integrationWrites };
+}
+
+test('关闭该联盟的所有位置 uses scoped IDs across pages without matching templates, names or external IDs', async () => {
+    const { ctx, calls, group, placements, writes } = allPlacementsFixture();
+    placements.unshift(...Array.from({ length: 100 }, (_, i) => ({
+        id: 'paused-' + i, network_id: 'nw', network_app_id: 'a1', status: 'suspend'
+    })));
+    const planned = await planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    assert.equal(planned[0].status, 'change', planned[0].message);
+    assert.match(planned[0].message, /联盟位置 3 个/);
+    assert.deepEqual(writes, []);
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'success', result.message);
+    assert.deepEqual(writes, ['41', '42', '44'].map((id) => ({ id, status: 'suspend' })));
+    assert.ok(calls.every(({ path }) => path.startsWith('/sdk/network/') || path === '/sdk/integration/index'));
+    // Two pages for a1 and one for a2, once each for preview, execution and verification.
+    assert.equal(calls.filter(({ path }) => path === '/sdk/network/placement/index').length, 9);
+    assert.equal((await planConfig(ctx, group, config, 'close', { closeAllPlacements: true }))[0].status, 'same');
+});
+
+test('关闭该联盟的所有位置 checks bindings across all channels and closes only the integrations not shared with an enabled network', async () => {
+    const { ctx, group, calls, writes, addIntegration, integrationWrites, channels } = allPlacementsFixture();
+    addIntegration('shared', [[[41]], [['foreign']]]);
+    addIntegration('target', [[['42'], [41]], [['foreign', 'suspend']]]);
+    addIntegration('unrelated', [[['foreign']]]);
+    addIntegration('paused-channel', [[[44]], [['foreign']]]);
+    channels['paused-channel'][1].status = 'suspend';
+    addIntegration('already-paused-position', [[[43]]]);
+    const planned = await planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    assert.match(planned[0].message, /关闭集成 3 个/);
+    assert.match(planned[0].message, /保留.*1 个/);
+    assert.equal(writes.length + integrationWrites.length, 0);
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'success', result.message);
+    assert.deepEqual(writes.map(({ id }) => id), ['41', '42', '44']);
+    assert.deepEqual(integrationWrites, ['target', 'paused-channel', 'already-paused-position'].map((id) => ({ id, status: 'suspend' })));
+    const posts = calls.filter(({ data }) => data).map(({ path }) => path);
+    assert.deepEqual(posts, [...Array(3).fill('/sdk/network/placement/status/update'), ...Array(3).fill('/sdk/integration/status/update')]);
+    assert.equal((await planConfig(ctx, group, config, 'close', { closeAllPlacements: true }))[0].status, 'same');
+});
+
+test('关闭该联盟的所有位置 rechecks sharing after placement writes and leaves uncertain or failed integrations alone', async () => {
+    const { ctx, group, addIntegration, channels, integrationWrites } = allPlacementsFixture({ ignoredId: '42' });
+    addIntegration('changed', [[[41]]]);
+    addIntegration('not-closed', [[[42]]]);
+    addIntegration('unknown', [[[41]]]);
+    addIntegration('unreadable', [[[41]]]);
+    addIntegration('ok', [[[44]]]);
+    const planned = await planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    channels.changed[0].cohort_placement_list.push({ network_placement_id: 'foreign', status: 'active' });
+    channels.unknown[0].cohort_placement_list.push({ network_placement_id: 'foreign', status: 'pending' });
+    channels.unreadable = null;
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'partial');
+    assert.deepEqual(integrationWrites, [{ id: 'ok', status: 'suspend' }]);
+    assert.match(result.message, /changed.*其他联盟/);
+    assert.match(result.message, /unknown.*状态未知/);
+    assert.match(result.message, /unreadable.*格式异常/);
+});
+
+test('关闭该联盟的所有位置 can finish a missed integration without resubmitting suspended placements', async () => {
+    const { ctx, group, addIntegration, placements, writes, integrationWrites } = allPlacementsFixture();
+    placements.forEach((row) => { row.status = 'suspend'; });
+    addIntegration('only', [[[41]]]);
+    const planned = await planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    assert.equal(planned[0].status, 'change');
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'success', result.message);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(integrationWrites, [{ id: 'only', status: 'suspend' }]);
+});
+
+test('关闭该联盟的所有位置 does not expand the integration scope if a shared binding is disabled after preview', async () => {
+    const { ctx, group, addIntegration, channels, integrations, integrationWrites } = allPlacementsFixture();
+    addIntegration('shared', [[[41], ['foreign']]]);
+    addIntegration('missing', [[[42]]]);
+    const planned = await planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    channels.shared[0].cohort_placement_list[1].status = 'suspend';
+    integrations.pop();
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'partial');
+    assert.match(result.message, /未找到预检时的集成 missing/);
+    assert.deepEqual(integrationWrites, []);
+});
+
+test('关闭该联盟的所有位置 stops on expired login without submitting subsequent placements or integrations', async () => {
+    const { ctx, group, addIntegration, writes, integrationWrites } = allPlacementsFixture();
+    addIntegration('only', [[[41]]]);
+    const planned = await planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    const request = ctx.request;
+    ctx.request = async (service, path, options) => {
+        if (options.data?.id === '42') throw Object.assign(new Error('登录失效'), { auth: true });
+        return request(service, path, options);
+    };
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.details[0].written, true);
+    assert.match(result.message, /登录失效/);
+    assert.deepEqual(writes, [{ id: '41', status: 'suspend' }]);
+    assert.deepEqual(integrationWrites, []);
+});
+
+test('关闭该联盟的所有位置 handles missing apps, unknown states and changes after preview', async () => {
+    const { ctx, group, apps, placements, writes } = allPlacementsFixture();
+    group.networkConfig.placements = [];
+    const preview = () => planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    const planned = await preview();
+    assert.equal(planned[0].status, 'change');
+    placements[0].status = 'pending';
+    assert.match((await preview())[0].message, /状态未知/);
+    placements[0].status = 'suspend';
+    placements[2].status = 'active';
+    const drift = await executeConfig(ctx, group, config, planned, 'close');
+    assert.match(drift.message, /重新预检/);
+    assert.deepEqual(writes, []);
+    apps.length = 0;
+    assert.equal((await preview())[0].status, 'same');
+});
+
+test('关闭该联盟的所有位置 refuses foreign placements and reports ignored status writes by ID', async () => {
+    const { ctx, group, placements, writes } = allPlacementsFixture({ ignoredId: '42' });
+    const preview = () => planConfig(ctx, group, config, 'close', { closeAllPlacements: true });
+    placements[0].network_id = 'other';
+    assert.match((await preview())[0].message, /归属不符/);
+    placements[0].network_id = 'nw';
+    const planned = await preview();
+    placements[0].status = 'suspend';
+    const result = await executeConfig(ctx, group, config, planned, 'close');
+    assert.equal(result.status, 'partial');
+    assert.match(result.message, /42.*未生效/);
+    assert.deepEqual(writes.map(({ id }) => id), ['42', '44']);
+});
+
+test('关闭该联盟的所有位置 is opt-in per session and counted once per app, while removing resources per config', async () => {
+    const { ctx, group, calls, writes } = allPlacementsFixture();
+    group.resources.push({ channel: 'resource', resource: 'banner', remark: '' });
+    const bindings = new Map(['10', '11'].map((id) => [id, { id, resource_resource: 'banner' }]));
+    const sdk = ctx.sdk;
+    ctx.sdk = async (path, options) => {
+        if (path === '/sdk/config/resource/index') return page([bindings.get(options.params.config_id)].filter(Boolean));
+        if (path === '/sdk/config/resource/delete') return bindings.delete(options.data.id);
+        return sdk(path, options);
+    };
+    const { vm } = groupsPage(ctx);
+    await vm.openApply(group, 'close');
+    assert.equal(vm.session.closeAllPlacements, false);
+    vm.session.closeAllPlacements = true;
+    vm.session.supplyIds = ['s1'];
+    assert.match(vm.sessionSummary[1].text, /DSP.*所有联盟位置/);
+    vm.session.configs = [config, { ...config, id: '11', key: '11' }];
+    vm.session.selected = { '10': true, '11': true };
+    await vm.startPreview();
+    assert.deepEqual(vm.session.preview.rows.map((row) => row.ops.map((op) => op.status)), [['change', 'change'], ['change', 'skip']]);
+    assert.equal(calls.filter(({ path }) => path === '/sdk/network/app/index').length, 1);
+    await vm.startRun();
+    assert.match(vm.confirmation, /1 个应用.*DSP.*共 3 个/);
+    assert.equal(writes.length, 3);
+    assert.equal(bindings.size, 0);
+    vm.closeApply();
+    await vm.openApply(group, 'close');
+    assert.equal(vm.session.closeAllPlacements, false);
 });
 
 test('template presets fill only empty values like the module edit page', () => {

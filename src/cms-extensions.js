@@ -2,15 +2,15 @@
     'use strict';
 
     if (typeof module === 'object' && module.exports) {
-        module.exports = factory(require('./features/cms-themes.js'));
+        module.exports = factory(require('./features/cms-themes.js'), require('./features/cms-theme-gallery.js'));
     } else if (typeof window !== 'undefined') {
-        window.ApicmobCmsExtensions = factory(window.ApicmobCmsThemes);
+        window.ApicmobCmsExtensions = factory(window.ApicmobCmsThemes, window.ApicmobThemeGallery);
     }
-})(function createCmsExtensions(themes) {
+})(function createCmsExtensions(themes, createGallery) {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.11.0';
+    const VERSION = '1.12.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -49,6 +49,7 @@
         upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
         settings: '<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
         'shield-check': '<path d="M20 13c0 5-8 9-8 9s-8-4-8-9V5l8-3 8 3z"/><path d="m9 12 2 2 4-4"/>',
+        gear: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/><path stroke-width="3.3" d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>',
         check: '<path d="m20 6-11 11-5-5"/>'
     };
 
@@ -124,50 +125,6 @@
         return getVersion;
     }
 
-    // A scaled-down CMS workspace, using the same palette as the real page.
-    function themePreview({ id }) {
-        return `<svg class="preview" viewBox="0 0 216 116" aria-hidden="true">
-            <defs>
-                <linearGradient id="nav-${id}" x2="0" y2="1">
-                    <stop stop-color="var(--apic-nav)"/><stop offset="1" stop-color="var(--apic-end)"/>
-                </linearGradient>
-            </defs>
-            <rect width="216" height="116" fill="var(--apic-canvas)"/>
-            <rect width="48" height="116" fill="url(#nav-${id})"/>
-            <rect width="48" height="18" fill="var(--apic-logo)"/>
-            <path fill="white" d="m7 10 4-6 4 6-4 3z"/><rect x="18" y="7" width="21" height="4" rx="2" fill="white" opacity=".86"/>
-            <rect y="35" width="48" height="14" fill="var(--apic-active)"/>
-            <rect y="35" width="2" height="14" fill="var(--apic-marker)"/>
-            ${[20, 25, 14, 21, 17, 24].map((width, i) => `
-                <g transform="translate(8 ${26 + 14 * i})" fill="var(--apic-${i === 1 ? 'marker' : 'menu'})" opacity="${i === 1 ? 1 : .72}">
-                    <rect width="4" height="4" rx="1"/><rect x="8" y=".5" width="${width}" height="3" rx="1.5"/>
-                </g>`).join('')}
-            <rect x="48" width="168" height="18" fill="white"/>
-            <g fill="var(--apic-muted)" opacity=".5">
-                <rect x="57" y="7" width="6" height="4" rx="1"/><rect x="68" y="7" width="24" height="4" rx="2"/>
-                <circle cx="191" cy="9" r="2"/>
-            </g>
-            <circle cx="203" cy="9" r="4.5" fill="var(--apic-accent)"/>
-            <rect x="56" y="25" width="152" height="25" rx="3" fill="white"/>
-            <g fill="none" stroke="var(--apic-line)">
-                <rect x="63" y="32.5" width="42" height="10" rx="2"/><rect x="110" y="32.5" width="34" height="10" rx="2"/>
-            </g>
-            <rect x="172" y="32" width="29" height="11" rx="4" fill="var(--apic-accent)"/>
-            <rect x="56" y="56" width="152" height="53" rx="3" fill="white"/>
-            <rect x="61" y="61" width="142" height="9" rx="1" fill="var(--apic-head)"/>
-            ${[31, 46, 38].map((width, i) => `
-                <g transform="translate(64 ${76 + i * 12})">
-                    <circle cx="2" cy="1.5" r="2.5" fill="var(--apic-accent)" opacity=".8"/>
-                    <g fill="var(--apic-muted)" opacity=".35">
-                        <rect x="8" width="${width}" height="3" rx="1.5"/><rect x="65" width="18" height="3" rx="1.5"/>
-                        <rect x="93" width="16" height="3" rx="1.5"/>
-                    </g>
-                    <rect x="120" y="-2" width="16" height="7" rx="3.5" fill="var(--apic-${i === 1 ? 'line' : 'accent'})"/>
-                    <circle cx="${i === 1 ? 124 : 132}" cy="1.5" r="2.3" fill="white"/>
-                </g>`).join('')}
-        </svg>`;
-    }
-
     function mountSettings(win, host) {
         if (host.shadowRoot) {
             return;
@@ -189,6 +146,14 @@
                 .topbar { position: sticky; top: 0; z-index: 2; min-height: 68px; padding: 12px 32px; border-bottom: 1px solid var(--apic-line); background: #fff; display: flex; align-items: center; gap: 24px; }
                 .brand { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 600; }
                 .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: white; background: var(--apic-accent); }
+                .current { border-left: 1px solid var(--apic-line); padding-left: 20px; color: var(--apic-muted); font-size: 13px; }
+                .current b { color: var(--apic-strong); margin-left: 4px; }
+                :host([data-skin]) .topbar { background: linear-gradient(100deg,#fff 28%,#ffffffe0 60%,#fff 89%),var(--apic-scene) center 44%/cover; border-color: var(--apic-edge); }
+                :host([data-skin]) .brand-mark { background: var(--apic-relic, var(--apic-crest)) center / 67% no-repeat,var(--apic-grain),var(--apic-nav); box-shadow: var(--apic-rim); border-radius: var(--apic-control); }
+                :host([data-skin]) .brand-mark svg { display: none; }
+                :host([data-skin]) .features { border-radius: var(--apic-radius); box-shadow: inset 0 0 0 2px var(--apic-face),inset 0 0 0 3px var(--apic-line); }
+                :host([data-skin]) .feature-icon { border-radius: var(--apic-control); background: var(--apic-grain),var(--apic-head); }
+                :host([data-skin]) input:checked + .switch-track { background: var(--apic-grain),linear-gradient(var(--apic-light),var(--apic-shadow)); }
                 .back { display: flex; align-items: center; gap: 6px; color: var(--apic-muted); font-size: 13px; white-space: nowrap; }
                 .back svg { width: 16px; }
                 .back:hover { color: var(--apic-accent); }
@@ -196,22 +161,11 @@
                 .save-status[data-error="true"] { color: #b42339; }
                 .save-status[data-error="true"] svg { display: none; }
                 .save-status svg { width: 15px; color: #228059; }
-                main { max-width: 1040px; margin: 0 auto; padding: 42px 32px 32px; }
+                main { max-width: 1152px; margin: 0 auto; padding: 28px 32px 32px; }
                 .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 18px; }
                 h1, h2 { margin: 0; font-size: 21px; line-height: 1.4; font-weight: 600; }
                 .hint, .count, footer { color: var(--apic-muted); font-size: 13px; }
-                .themes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin-bottom: 38px; }
-                .theme { position: relative; cursor: pointer; }
-                .theme input, .switch-control input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: pointer; }
-                .card { display: block; overflow: hidden; border: 1px solid var(--apic-line); border-radius: 12px; background: #fff; box-shadow: 0 2px 5px #181e3306; transition: border-color .15s, box-shadow .15s; }
-                .theme:hover .card { border-color: var(--apic-accent); box-shadow: 0 4px 12px #181e3312; }
-                .theme input:checked + .card { border-color: var(--apic-accent); box-shadow: 0 0 0 1.5px var(--apic-accent); }
-                .preview { width: 100%; height: auto; }
-                .caption { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 13px 16px; font-weight: 500; border-top: 1px solid var(--apic-line); }
-                .mark { display: grid; place-items: center; height: 18px; width: 18px; border: 1.5px solid #b4bcca; border-radius: 50%; color: transparent; }
-                .mark svg { width: 13px; height: 13px; stroke-width: 3; }
-                .theme input:checked + .card .mark { background: var(--apic-accent); border-color: transparent; color: white; }
-                .theme input:checked + .card .caption { color: var(--apic-strong); font-weight: 600; }
+                .switch-control input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: pointer; }
                 .features { padding: 0 24px; background: white; border: 1px solid var(--apic-line); border-radius: 14px; }
                 .feature { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 16px; min-height: 86px; padding: 16px 0; cursor: pointer; }
                 .feature + .feature { border-top: 1px solid var(--apic-line); }
@@ -229,14 +183,13 @@
                 footer { padding-top: 16px; text-align: right; font-size: 12px; }
                 @media (prefers-reduced-motion: reduce) { .card, .switch-track, .switch-track::after { transition: none; } }
                 @media (max-width: 740px) {
-                    .themes { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 30px; }
                     .topbar { min-height: 60px; gap: 8px 12px; flex-wrap: wrap; padding: 12px 20px; }
+                    .current { font-size: 12px; padding-left: 8px; }
                     .back { margin-left: auto; }
                     .save-status { order: 1; width: 100%; }
                     main { padding: 28px 20px; }
                     .heading { margin-bottom: 14px; }
                     .hint { flex-basis: 100%; }
-                    .caption { padding: 10px 12px; }
                     .features { padding: 0 14px; }
                     .feature { grid-template-columns: 34px minmax(0, 1fr) 40px; gap: 10px; }
                     .feature-icon { width: 34px; height: 34px; }
@@ -246,24 +199,12 @@
             </style>
             <header class="topbar">
                 <div class="brand"><span class="brand-mark">${icon('settings')}</span>CMS 扩展</div>
+                <span class="current">当前主题 <b data-current></b></span>
                 <span class="save-status" role="status" aria-live="polite">${icon('check')}<span data-message>设置已加载</span></span>
                 <a class="back" href="https://${site}/">${icon('arrow-left')}<span>${site === DEFAULT_HOST ? '返回 CMS' : '返回 DSP'}</span></a>
             </header>
             <main>
-                <div class="heading">
-                    <h1 id="theme-title">界面主题</h1>
-                    <span class="hint">${preview ? '仅在本地预览，不影响线上设置' : '选择后立即应用到本站已打开的标签页'}</span>
-                </div>
-                <div class="themes" role="radiogroup" aria-labelledby="theme-title">
-                    ${themes.choices.map((theme) => `
-                        <label class="theme">
-                            <input type="radio" name="theme" id="theme-${theme.id}" value="${theme.id}">
-                            <span class="card">
-                                <span class="preview-${theme.id}">${themePreview(theme)}</span>
-                                <span class="caption">${theme.name}<span class="mark">${icon('check')}</span></span>
-                            </span>
-                        </label>`).join('')}
-                </div>
+                <section id="gallery" aria-labelledby="theme-title"></section>
                 <div class="heading"><h2>功能设置</h2><span class="count" data-count></span></div>
                 <div class="features" role="group" aria-label="功能开关">
                     ${features.map((feature) => `
@@ -276,9 +217,16 @@
                 <footer>v${VERSION}</footer>
             </main>`;
 
+        const gallery = createGallery(themes, root, icon, preview, (theme) => {
+            persist({ ...readSettings(win), theme }, preview ? '已应用到本地预览' : '主题已应用');
+        });
+
         function render(next) {
             host.dataset.theme = next.theme;
-            root.getElementById(`theme-${next.theme}`).checked = true;
+            const current = themes.choices.find(theme => theme.id === next.theme);
+            host.toggleAttribute('data-skin', !!current.assets);
+            root.querySelector('[data-current]').textContent = current.name;
+            gallery.sync(next.theme);
             features.forEach(({ id }) => {
                 root.getElementById(id).checked = next.features[id];
                 root.querySelector(`[data-state="${id}"]`).textContent = next.features[id] ? '已启用' : '已关闭';
@@ -292,24 +240,22 @@
             root.querySelector('[data-message]').textContent = message;
         }
 
-        render(settings);
-        root.addEventListener('change', ({ target }) => {
-            // Read again so a different settings tab cannot overwrite unrelated preferences.
-            const next = readSettings(win);
-            if (target.name === 'theme') {
-                next.theme = target.value;
-            } else if (Object.hasOwn(next.features, target.id)) {
-                next.features[target.id] = target.checked;
-            } else {
-                return;
-            }
+        function persist(next, message) {
             try {
                 render(saveSettings(win, next));
-                showStatus(target.name === 'theme' && !preview ? '主题已应用' : '已保存');
+                showStatus(message);
             } catch (error) {
                 render(readSettings(win));
                 showStatus('保存失败，请检查浏览器存储权限后重试', true);
             }
+        }
+
+        render(settings);
+        root.querySelector('.features').addEventListener('change', ({ target }) => {
+            const next = readSettings(win);
+            if (!Object.hasOwn(next.features, target.id)) return;
+            next.features[target.id] = target.checked;
+            persist(next, '已保存');
         });
         win.addEventListener('storage', (event) => {
             if (event.key === STORAGE_KEY || event.key === null) {
@@ -417,10 +363,13 @@
             const root = host.attachShadow({ mode: 'open' });
             root.innerHTML = `<style>
                 :host { color-scheme: light; }
-                a { display:grid; place-items:center; box-sizing:border-box; width:40px; height:40px; color:var(--apic-muted, #4b5e74); background:#fff; border:1px solid var(--apic-line, #dce2e9); border-radius:var(--apic-radius, 6px); box-shadow:0 2px 8px #0001; }
-                a:hover { color:var(--apic-accent, #2563b8); border-color:var(--apic-accent, #82afe2); }
+                a { display:grid; place-items:center; box-sizing:border-box; width:40px; height:40px; border:1px solid var(--apic-line, #dce2e9); border-radius:var(--apic-radius, 6px);
+                    background: var(--apic-launch, white); color:var(--apic-launch-ink, var(--apic-muted, #4b5e74)); box-shadow:var(--apic-rim, 0 2px 8px #0001); }
+                a svg:first-child { display:var(--apic-sliders, block); }
+                a svg:last-child { display:var(--apic-gear, none); }
+                a:hover { color:var(--apic-metal, var(--apic-accent, #2563b8)); border-color:var(--apic-accent, #82afe2); }
                 a:focus-visible { outline:3px solid var(--apic-accent, #a2c7f0); outline-offset:2px; }
-            </style><a href="${settingsUrl(win)}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}</a>`;
+            </style><a href="${settingsUrl(win)}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}${icon('gear')}</a>`;
             document.body.appendChild(host);
 
             ['pushState', 'replaceState'].forEach((method) => {

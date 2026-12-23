@@ -4,6 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
+const skins = require('../src/features/cms-skins.js');
+const art = {};
+for (const skin of skins) {
+    for (const name of Object.values(skin.assets)) {
+        const bytes = fs.readFileSync(path.join(root, 'src/themes', name + '.webp'));
+        art[name] = 'data:image/webp;base64,' + bytes.toString('base64');
+    }
+}
 
 function factoryOf(filename, name) {
     const source = fs.readFileSync(path.join(root, filename), 'utf8');
@@ -17,6 +25,8 @@ function factoryOf(filename, name) {
 
 const factories = [
     factoryOf('src/cms-extensions.js', 'createCmsExtensions'),
+    factoryOf('src/features/cms-skins.js', 'createCmsSkins'),
+    factoryOf('src/features/cms-theme-gallery.js', 'createThemeGallery'),
     factoryOf('src/features/cms-themes.js', 'createCmsThemes'),
     factoryOf('src/features/session-guard.js', 'createSessionGuard'),
     factoryOf('src/features/dynamic-report-back-button.js', 'createDynamicReportBackButton'),
@@ -35,7 +45,7 @@ const factories = [
 const output = `// ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.11.0
+// @version      1.12.0
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -53,7 +63,8 @@ const output = `// ==UserScript==
 
 ${factories.join('\n\n')}
 
-    createCmsExtensions(createCmsThemes()).boot(window, {
+    const skins = createCmsSkins(${JSON.stringify(art, null, 4)});
+    createCmsExtensions(createCmsThemes(skins), createThemeGallery).boot(window, {
         sessionGuard: (runtime) => createSessionGuard().boot(window, runtime),
         reportBack: (runtime) => createDynamicReportBackButton().boot(window, runtime),
         moduleTemplate: (runtime) => createModuleApplyTemplate().boot(runtime),

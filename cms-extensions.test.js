@@ -3,6 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const extensions = require('./src/cms-extensions.js');
+const themes = require('./src/features/cms-themes.js');
+const fs = require('node:fs');
+const path = require('node:path');
 const allDisabled = Object.fromEntries(extensions.FEATURES.map(({ id }) => [id, false]));
 const startable = extensions.FEATURES.filter(({ settingOnly, host }) => !settingOnly && !host);
 
@@ -56,7 +59,7 @@ test('theme is an optional, allowlisted setting independent of boolean switches'
     const h = createHarness({ version: 1, features: { reportBack: false } });
     const legacy = extensions.readSettings(h.win);
     assert.equal(legacy.theme, 'default');
-    for (const theme of ['ocean', 'celadon', 'clay']) {
+    for (const { id: theme } of themes.choices) {
         extensions.saveSettings(h.win, { ...legacy, theme });
         assert.deepEqual(extensions.readSettings(h.win), { ...legacy, theme });
     }
@@ -84,6 +87,48 @@ function createThemeDocument(win) {
     });
     return { styles, theme: () => attributes.get('data-apicmob-theme') };
 }
+
+test('theme gallery has four base choices and eight distinct illustrated workspaces', () => {
+    assert.deepEqual(themes.groups, ['基础主题', '魔兽争霸', '迪士尼', '影之刃零']);
+    assert.deepEqual(themes.groups.map(group => themes.choices.filter(theme => theme.group === group).length), [4, 3, 3, 2]);
+    assert.equal(new Set(themes.choices.map(theme => theme.id)).size, 12);
+    const skins = themes.choices.filter(theme => theme.assets);
+    assert.equal(new Set(skins.map(theme => theme.styles.frame)).size, 8);
+    assert.equal(new Set(skins.map(theme => theme.assets.portrait)).size, 8);
+    for (const theme of skins) {
+        const preview = themes.sheet(theme, '.sample');
+        assert.equal(preview, themes.sheet(theme).replaceAll('html[data-apicmob-theme]', '.sample'));
+        assert.ok(preview.includes('--apic-portrait:'));
+        assert.ok(preview.includes('--apic-scene:'));
+        for (const file of Object.values(theme.assets)) {
+            const webp = fs.readFileSync(path.join(__dirname, 'src/themes', file + '.webp'));
+            assert.equal(webp.toString('ascii', 8, 12), 'WEBP');
+        }
+    }
+});
+
+test('switching skins replaces artwork, including when all features are disabled', () => {
+    const h = createHarness({ theme: 'frost', features: allDisabled });
+    const page = createThemeDocument(h.win);
+    extensions.boot(h.win, h.factories);
+    const style = page.styles[0];
+    for (const { id, assets } of themes.choices.slice(1)) {
+        extensions.saveSettings(h.win, { theme: id, features: allDisabled });
+        h.dispatch();
+        assert.equal(page.theme(), id);
+        assert.equal(page.styles.length, 1);
+        assert.equal(page.styles[0], style);
+        assert.equal(style.textContent.includes('--apic-frame:'), !!assets);
+        for (const skin of themes.choices.filter(theme => theme.assets)) {
+            assert.equal(style.textContent.includes('/' + skin.id + '.webp'), id === skin.id);
+        }
+    }
+    h.stored.set(extensions.STORAGE_KEY, JSON.stringify({ theme: 'invalid', features: allDisabled }));
+    h.dispatch();
+    assert.equal(page.theme(), undefined);
+    assert.equal(page.styles.length, 0);
+    assert.deepEqual(h.starts, []);
+});
 
 for (const hostname of extensions.HOSTS) {
     test(`theme applies before DOM ready on ${hostname}, syncs, and fully restores native styles`, () => {

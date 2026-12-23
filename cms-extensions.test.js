@@ -44,12 +44,81 @@ function createHarness(initial) {
 test('settings honor feature defaults and accept only known boolean switches', () => {
     assert.deepEqual(extensions.normalizeSettings(null), {
         version: 1,
+        theme: 'default',
         features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true, sdkGroupTools: true }
     });
     assert.deepEqual(extensions.normalizeSettings({
         features: { reportBack: false, moduleTemplate: 'false', placementBulk: 0, unknown: true }
     }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true, sdkGroupTools: true });
 });
+
+test('theme is an optional, allowlisted setting independent of boolean switches', () => {
+    const h = createHarness({ version: 1, features: { reportBack: false } });
+    const legacy = extensions.readSettings(h.win);
+    assert.equal(legacy.theme, 'default');
+    for (const theme of ['ocean', 'celadon', 'clay']) {
+        extensions.saveSettings(h.win, { ...legacy, theme });
+        assert.deepEqual(extensions.readSettings(h.win), { ...legacy, theme });
+    }
+    for (const theme of ['unknown', '__proto__', [], { id: 'ocean' }, true, null]) {
+        assert.deepEqual(extensions.normalizeSettings({ ...legacy, theme }), legacy);
+    }
+});
+
+function createThemeDocument(win) {
+    const attributes = new Map();
+    const styles = [];
+    const root = {
+        setAttribute: (name, value) => attributes.set(name, value),
+        getAttribute: (name) => attributes.get(name),
+        removeAttribute: (name) => attributes.delete(name),
+        appendChild: (style) => styles.push(style)
+    };
+    Object.assign(win.document, {
+        documentElement: root,
+        getElementById: (id) => styles.find((style) => style.id === id),
+        createElement(tag) {
+            assert.equal(tag, 'style');
+            return { remove() { styles.splice(styles.indexOf(this), 1); } };
+        }
+    });
+    return { styles, theme: () => attributes.get('data-apicmob-theme') };
+}
+
+for (const hostname of extensions.HOSTS) {
+    test(`theme applies before DOM ready on ${hostname}, syncs, and fully restores native styles`, () => {
+        const h = createHarness({ theme: 'ocean', features: allDisabled });
+        h.win.location.hostname = hostname;
+        const page = createThemeDocument(h.win);
+        extensions.boot(h.win, h.factories);
+        assert.equal(page.theme(), 'ocean');
+        assert.equal(page.styles.length, 1);
+        const [style] = page.styles;
+        assert.match(style.textContent, /\.appic-table-form-header/);
+        assert.match(style.textContent, /\.vxe-table--header-wrapper/);
+        assert.match(style.textContent, /\.el-button--primary/);
+        extensions.saveSettings(h.win, { theme: 'celadon', features: allDisabled });
+        h.dispatch('other');
+        assert.equal(page.theme(), 'ocean');
+        h.dispatch();
+        h.dispatch();
+        assert.equal(page.theme(), 'celadon');
+        assert.equal(page.styles.length, 1);
+        assert.equal(page.styles[0], style);
+        extensions.saveSettings(h.win, { theme: 'default', features: allDisabled });
+        h.dispatch();
+        assert.equal(page.theme(), undefined);
+        assert.equal(page.styles.length, 0);
+        assert.deepEqual(h.starts, []);
+        extensions.saveSettings(h.win, { theme: 'clay', features: allDisabled });
+        h.dispatch();
+        assert.equal(page.theme(), 'clay');
+        h.stored.clear();
+        h.dispatch(null);
+        assert.equal(page.theme(), undefined);
+        assert.equal(page.styles.length, 0);
+    });
+}
 
 test('malformed or unavailable storage does not prevent default startup', () => {
     const harness = createHarness();

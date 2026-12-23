@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '..');
 
 function factoryOf(filename, name) {
     const source = fs.readFileSync(path.join(root, filename), 'utf8');
-    const marker = `})(function ${name}() {`;
+    const marker = `})(function ${name}(`;
     const start = source.indexOf(marker);
     if (start < 0 || !source.trimEnd().endsWith('});')) {
         throw new Error(`Cannot find factory ${name} in ${filename}`);
@@ -17,6 +17,7 @@ function factoryOf(filename, name) {
 
 const factories = [
     factoryOf('src/cms-extensions.js', 'createCmsExtensions'),
+    factoryOf('src/features/cms-themes.js', 'createCmsThemes'),
     factoryOf('src/features/session-guard.js', 'createSessionGuard'),
     factoryOf('src/features/dynamic-report-back-button.js', 'createDynamicReportBackButton'),
     factoryOf('src/features/module-apply-template.js', 'createModuleApplyTemplate'),
@@ -34,8 +35,8 @@ const factories = [
 const output = `// ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.10.1
-// @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供独立功能开关设置页
+// @version      1.11.0
+// @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
 // @downloadURL  https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -52,7 +53,7 @@ const output = `// ==UserScript==
 
 ${factories.join('\n\n')}
 
-    createCmsExtensions().boot(window, {
+    createCmsExtensions(createCmsThemes()).boot(window, {
         sessionGuard: (runtime) => createSessionGuard().boot(window, runtime),
         reportBack: (runtime) => createDynamicReportBackButton().boot(window, runtime),
         moduleTemplate: (runtime) => createModuleApplyTemplate().boot(runtime),

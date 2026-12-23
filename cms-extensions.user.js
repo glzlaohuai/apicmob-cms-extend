@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.10.1
-// @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供独立功能开关设置页
+// @version      1.11.0
+// @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
 // @downloadURL  https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -17,11 +17,11 @@
 (function () {
     'use strict';
 
-function createCmsExtensions() {
+function createCmsExtensions(themes) {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.10.1';
+    const VERSION = '1.11.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -73,7 +73,7 @@ function createCmsExtensions() {
         FEATURES.forEach(({ id, defaultEnabled = true }) => {
             features[id] = source && typeof source[id] === 'boolean' ? source[id] : defaultEnabled;
         });
-        return { version: 1, features };
+        return { version: 1, theme: themes.normalize(value?.theme), features };
     }
 
     function readSettings(win) {
@@ -135,6 +135,50 @@ function createCmsExtensions() {
         return getVersion;
     }
 
+    // A scaled-down CMS workspace, using the same palette as the real page.
+    function themePreview({ id }) {
+        return `<svg class="preview" viewBox="0 0 216 116" aria-hidden="true">
+            <defs>
+                <linearGradient id="nav-${id}" x2="0" y2="1">
+                    <stop stop-color="var(--apic-nav)"/><stop offset="1" stop-color="var(--apic-end)"/>
+                </linearGradient>
+            </defs>
+            <rect width="216" height="116" fill="var(--apic-canvas)"/>
+            <rect width="48" height="116" fill="url(#nav-${id})"/>
+            <rect width="48" height="18" fill="var(--apic-logo)"/>
+            <path fill="white" d="m7 10 4-6 4 6-4 3z"/><rect x="18" y="7" width="21" height="4" rx="2" fill="white" opacity=".86"/>
+            <rect y="35" width="48" height="14" fill="var(--apic-active)"/>
+            <rect y="35" width="2" height="14" fill="var(--apic-marker)"/>
+            ${[20, 25, 14, 21, 17, 24].map((width, i) => `
+                <g transform="translate(8 ${26 + 14 * i})" fill="var(--apic-${i === 1 ? 'marker' : 'menu'})" opacity="${i === 1 ? 1 : .72}">
+                    <rect width="4" height="4" rx="1"/><rect x="8" y=".5" width="${width}" height="3" rx="1.5"/>
+                </g>`).join('')}
+            <rect x="48" width="168" height="18" fill="white"/>
+            <g fill="var(--apic-muted)" opacity=".5">
+                <rect x="57" y="7" width="6" height="4" rx="1"/><rect x="68" y="7" width="24" height="4" rx="2"/>
+                <circle cx="191" cy="9" r="2"/>
+            </g>
+            <circle cx="203" cy="9" r="4.5" fill="var(--apic-accent)"/>
+            <rect x="56" y="25" width="152" height="25" rx="3" fill="white"/>
+            <g fill="none" stroke="var(--apic-line)">
+                <rect x="63" y="32.5" width="42" height="10" rx="2"/><rect x="110" y="32.5" width="34" height="10" rx="2"/>
+            </g>
+            <rect x="172" y="32" width="29" height="11" rx="4" fill="var(--apic-accent)"/>
+            <rect x="56" y="56" width="152" height="53" rx="3" fill="white"/>
+            <rect x="61" y="61" width="142" height="9" rx="1" fill="var(--apic-head)"/>
+            ${[31, 46, 38].map((width, i) => `
+                <g transform="translate(64 ${76 + i * 12})">
+                    <circle cx="2" cy="1.5" r="2.5" fill="var(--apic-accent)" opacity=".8"/>
+                    <g fill="var(--apic-muted)" opacity=".35">
+                        <rect x="8" width="${width}" height="3" rx="1.5"/><rect x="65" width="18" height="3" rx="1.5"/>
+                        <rect x="93" width="16" height="3" rx="1.5"/>
+                    </g>
+                    <rect x="120" y="-2" width="16" height="7" rx="3.5" fill="var(--apic-${i === 1 ? 'line' : 'accent'})"/>
+                    <circle cx="${i === 1 ? 124 : 132}" cy="1.5" r="2.3" fill="white"/>
+                </g>`).join('')}
+        </svg>`;
+    }
+
     function mountSettings(win, host) {
         if (host.shadowRoot) {
             return;
@@ -143,67 +187,96 @@ function createCmsExtensions() {
         const settings = readSettings(win);
         const site = siteHost(win);
         const features = featuresFor(win);
+        const preview = !HOSTS.includes(win.location.hostname);
         root.innerHTML = `
             <style>
-                :host { display: block; min-height: 100vh; background: #f7f8fa; color: #25292e; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: 0; color-scheme: light; }
+                ${themes.choices.map((theme) => `
+                    :host([data-theme="${theme.id}"]), .preview-${theme.id} { ${themes.variables(theme)} }
+                `).join('')}
+                :host { display: block; min-height: 100vh; background: var(--apic-canvas); color: var(--apic-ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: 0; color-scheme: light; }
                 *, *::before, *::after { box-sizing: border-box; }
                 a { color: inherit; text-decoration: none; }
                 svg { display: block; flex: none; }
-                .topbar { height: 68px; padding: 0 32px; border-bottom: 1px solid #e5e7eb; background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-                .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-                .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #d9e4f4; border-radius: 6px; color: #2563b8; background: #f0f6ff; }
-                .brand-name { font-size: 16px; font-weight: 600; }
-                .back { display: flex; align-items: center; gap: 7px; color: #626b76; font-size: 13px; white-space: nowrap; }
-                .back:hover { color: #2563b8; }
-                main { max-width: 900px; margin: 0 auto; padding: 56px 32px 40px; }
-                .heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 28px; }
-                h1 { margin: 0; font-size: 26px; line-height: 1.4; font-weight: 600; }
-                .count { color: #68717c; font-size: 13px; white-space: nowrap; }
-                .section-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid #dce1e7; color: #747d88; font-size: 12px; }
-                .feature { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 18px; min-height: 106px; padding: 22px 0; border-bottom: 1px solid #e3e7ec; cursor: pointer; }
-                .feature-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 6px; }
-                .feature:nth-of-type(1) .feature-icon { background: #e9f1fc; color: #3873b9; }
-                .feature:nth-of-type(2) .feature-icon { background: #e9f3ed; color: #39805b; }
-                .feature:nth-of-type(3) .feature-icon { background: #faedf0; color: #b65a71; }
-                .feature:nth-of-type(4) .feature-icon { background: #edf4f5; color: #397b83; }
-                .feature:nth-of-type(5) .feature-icon { background: #f1eef8; color: #7961a5; }
-                .feature:nth-of-type(6) .feature-icon { background: #edf2fa; color: #4a6eaa; }
-                .feature:nth-of-type(7) .feature-icon { background: #eef3ed; color: #537c48; }
-                .feature-name { display: block; margin-bottom: 6px; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
-                .feature-location { display: block; color: #7c8590; font-size: 12px; overflow-wrap: anywhere; }
+                .topbar { position: sticky; top: 0; z-index: 2; min-height: 68px; padding: 12px 32px; border-bottom: 1px solid var(--apic-line); background: #fff; display: flex; align-items: center; gap: 24px; }
+                .brand { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 600; }
+                .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: white; background: var(--apic-accent); }
+                .back { display: flex; align-items: center; gap: 6px; color: var(--apic-muted); font-size: 13px; white-space: nowrap; }
+                .back svg { width: 16px; }
+                .back:hover { color: var(--apic-accent); }
+                .save-status { display: flex; align-items: center; gap: 5px; margin-left: auto; color: var(--apic-muted); font-size: 12px; }
+                .save-status[data-error="true"] { color: #b42339; }
+                .save-status[data-error="true"] svg { display: none; }
+                .save-status svg { width: 15px; color: #228059; }
+                main { max-width: 1040px; margin: 0 auto; padding: 42px 32px 32px; }
+                .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 18px; }
+                h1, h2 { margin: 0; font-size: 21px; line-height: 1.4; font-weight: 600; }
+                .hint, .count, footer { color: var(--apic-muted); font-size: 13px; }
+                .themes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin-bottom: 38px; }
+                .theme { position: relative; cursor: pointer; }
+                .theme input, .switch-control input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: pointer; }
+                .card { display: block; overflow: hidden; border: 1px solid var(--apic-line); border-radius: 12px; background: #fff; box-shadow: 0 2px 5px #181e3306; transition: border-color .15s, box-shadow .15s; }
+                .theme:hover .card { border-color: var(--apic-accent); box-shadow: 0 4px 12px #181e3312; }
+                .theme input:checked + .card { border-color: var(--apic-accent); box-shadow: 0 0 0 1.5px var(--apic-accent); }
+                .preview { width: 100%; height: auto; }
+                .caption { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 13px 16px; font-weight: 500; border-top: 1px solid var(--apic-line); }
+                .mark { display: grid; place-items: center; height: 18px; width: 18px; border: 1.5px solid #b4bcca; border-radius: 50%; color: transparent; }
+                .mark svg { width: 13px; height: 13px; stroke-width: 3; }
+                .theme input:checked + .card .mark { background: var(--apic-accent); border-color: transparent; color: white; }
+                .theme input:checked + .card .caption { color: var(--apic-strong); font-weight: 600; }
+                .features { padding: 0 24px; background: white; border: 1px solid var(--apic-line); border-radius: 14px; }
+                .feature { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 16px; min-height: 86px; padding: 16px 0; cursor: pointer; }
+                .feature + .feature { border-top: 1px solid var(--apic-line); }
+                .feature-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--apic-accent); background: var(--apic-wash); }
+                .feature-name { display: block; margin-bottom: 4px; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+                .feature-location { display: block; color: var(--apic-muted); font-size: 12px; overflow-wrap: anywhere; }
                 .switch-group { display: flex; align-items: center; gap: 12px; }
-                .switch-state { min-width: 39px; color: #747d88; font-size: 12px; }
+                .switch-state { min-width: 39px; color: var(--apic-muted); font-size: 12px; }
                 .switch-control { position: relative; display: block; width: 40px; height: 24px; flex: none; }
-                .switch-control input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: pointer; }
-                .switch-track { display: block; width: 40px; height: 24px; background: #c7cdd5; border-radius: 12px; transition: background 120ms; }
+                .switch-track { display: block; width: 40px; height: 24px; background: #b4bcca; border-radius: 12px; transition: background 120ms; }
                 .switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; background: #fff; border-radius: 50%; box-shadow: 0 1px 3px #0002; transition: transform 120ms; }
-                input:checked + .switch-track { background: #3478c8; }
+                input:checked + .switch-track { background: var(--apic-accent); }
                 input:checked + .switch-track::after { transform: translateX(16px); }
-                input:focus-visible + .switch-track { outline: 3px solid #a2c7f0; outline-offset: 3px; }
-                .footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 20px; color: #818a95; font-size: 12px; }
-                .save-status { display: flex; align-items: center; gap: 6px; min-height: 20px; }
-                .save-status[data-error="true"] { color: #bd3449; }
-                .save-status svg { width: 15px; height: 15px; color: #428260; }
-                @media (prefers-reduced-motion: reduce) { .switch-track, .switch-track::after { transition: none; } }
-                @media (max-width: 540px) {
-                    .topbar { height: 60px; padding: 0 20px; }
-                    main { padding: 36px 20px; }
-                    h1 { font-size: 23px; }
-                    .heading { align-items: center; }
-                    .feature { grid-template-columns: 34px minmax(0, 1fr) 40px; gap: 12px; }
+                input:focus-visible + :is(.card, .switch-track) { outline: 2px solid var(--apic-accent); outline-offset: 4px; }
+                footer { padding-top: 16px; text-align: right; font-size: 12px; }
+                @media (prefers-reduced-motion: reduce) { .card, .switch-track, .switch-track::after { transition: none; } }
+                @media (max-width: 740px) {
+                    .themes { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 30px; }
+                    .topbar { min-height: 60px; gap: 8px 12px; flex-wrap: wrap; padding: 12px 20px; }
+                    .back { margin-left: auto; }
+                    .save-status { order: 1; width: 100%; }
+                    main { padding: 28px 20px; }
+                    .heading { margin-bottom: 14px; }
+                    .hint { flex-basis: 100%; }
+                    .caption { padding: 10px 12px; }
+                    .features { padding: 0 14px; }
+                    .feature { grid-template-columns: 34px minmax(0, 1fr) 40px; gap: 10px; }
                     .feature-icon { width: 34px; height: 34px; }
                     .feature-name { font-size: 14px; }
                     .switch-state { display: none; }
                 }
             </style>
             <header class="topbar">
-                <div class="brand"><span class="brand-mark">${icon('settings')}</span><span class="brand-name">CMS 扩展</span></div>
+                <div class="brand"><span class="brand-mark">${icon('settings')}</span>CMS 扩展</div>
+                <span class="save-status" role="status" aria-live="polite">${icon('check')}<span data-message>设置已加载</span></span>
                 <a class="back" href="https://${site}/">${icon('arrow-left')}<span>${site === DEFAULT_HOST ? '返回 CMS' : '返回 DSP'}</span></a>
             </header>
             <main>
-                <div class="heading"><h1>功能设置</h1><span class="count" data-count></span></div>
-                <div class="section-head"><span>功能</span><span>启用状态</span></div>
-                <div role="group" aria-label="功能开关">
+                <div class="heading">
+                    <h1 id="theme-title">界面主题</h1>
+                    <span class="hint">${preview ? '仅在本地预览，不影响线上设置' : '选择后立即应用到本站已打开的标签页'}</span>
+                </div>
+                <div class="themes" role="radiogroup" aria-labelledby="theme-title">
+                    ${themes.choices.map((theme) => `
+                        <label class="theme">
+                            <input type="radio" name="theme" id="theme-${theme.id}" value="${theme.id}">
+                            <span class="card">
+                                <span class="preview-${theme.id}">${themePreview(theme)}</span>
+                                <span class="caption">${theme.name}<span class="mark">${icon('check')}</span></span>
+                            </span>
+                        </label>`).join('')}
+                </div>
+                <div class="heading"><h2>功能设置</h2><span class="count" data-count></span></div>
+                <div class="features" role="group" aria-label="功能开关">
                     ${features.map((feature) => `
                         <label class="feature" for="${feature.id}">
                             <span class="feature-icon">${icon(feature.icon)}</span>
@@ -211,10 +284,12 @@ function createCmsExtensions() {
                             <span class="switch-group"><span class="switch-state" data-state="${feature.id}"></span><span class="switch-control"><input id="${feature.id}" type="checkbox" role="switch" aria-label="${feature.name}"><span class="switch-track"></span></span></span>
                         </label>`).join('')}
                 </div>
-                <footer class="footer"><span class="save-status" role="status" aria-live="polite">${icon('check')}<span data-message>设置已加载</span></span><span>v${VERSION}</span></footer>
+                <footer>v${VERSION}</footer>
             </main>`;
 
         function render(next) {
+            host.dataset.theme = next.theme;
+            root.getElementById(`theme-${next.theme}`).checked = true;
             features.forEach(({ id }) => {
                 root.getElementById(id).checked = next.features[id];
                 root.querySelector(`[data-state="${id}"]`).textContent = next.features[id] ? '已启用' : '已关闭';
@@ -223,29 +298,34 @@ function createCmsExtensions() {
             root.querySelector('[data-count]').textContent = `${count} / ${features.length} 已启用`;
         }
 
+        function showStatus(message, error = false) {
+            root.querySelector('.save-status').dataset.error = String(error);
+            root.querySelector('[data-message]').textContent = message;
+        }
+
         render(settings);
-        features.forEach(({ id }) => {
-            root.getElementById(id).addEventListener('change', (event) => {
-                const status = root.querySelector('.save-status');
-                try {
-                    // Read again so a different settings tab cannot overwrite unrelated switches.
-                    const next = readSettings(win);
-                    next.features[id] = event.target.checked;
-                    render(saveSettings(win, next));
-                    status.dataset.error = 'false';
-                    root.querySelector('[data-message]').textContent = '已保存';
-                } catch (error) {
-                    render(readSettings(win));
-                    status.dataset.error = 'true';
-                    root.querySelector('[data-message]').textContent = '保存失败，请检查浏览器存储权限后重试';
-                }
-            });
+        root.addEventListener('change', ({ target }) => {
+            // Read again so a different settings tab cannot overwrite unrelated preferences.
+            const next = readSettings(win);
+            if (target.name === 'theme') {
+                next.theme = target.value;
+            } else if (Object.hasOwn(next.features, target.id)) {
+                next.features[target.id] = target.checked;
+            } else {
+                return;
+            }
+            try {
+                render(saveSettings(win, next));
+                showStatus(target.name === 'theme' && !preview ? '主题已应用' : '已保存');
+            } catch (error) {
+                render(readSettings(win));
+                showStatus('保存失败，请检查浏览器存储权限后重试', true);
+            }
         });
         win.addEventListener('storage', (event) => {
             if (event.key === STORAGE_KEY || event.key === null) {
                 render(readSettings(win));
-                root.querySelector('[data-message]').textContent = '设置已同步';
-                root.querySelector('.save-status').dataset.error = 'false';
+                showStatus('设置已同步');
             }
         });
         win.document.title = 'CMS 扩展 - 功能设置';
@@ -281,11 +361,14 @@ function createCmsExtensions() {
         };
 
         if (isSettingsPage(win.location)) {
+            const style = document.createElement('style');
+            style.textContent = `
+                html, html body { height: auto !important; overflow: visible !important; }
+                html body { margin: 0 !important; padding: 0 !important; background: #f7f8fa !important; }
+                body > :not(#apicmob-cms-settings) { display: none !important; }
+            `;
             const hideCms = () => {
-                if (!document.documentElement) return;
-                const style = document.createElement('style');
-                style.textContent = 'html body { margin: 0 !important; padding: 0 !important; background: #f7f8fa !important; } body > :not(#apicmob-cms-settings) { display: none !important; }';
-                document.documentElement.appendChild(style);
+                if (!style.isConnected) document.documentElement?.appendChild(style);
             };
             hideCms();
             ready(() => {
@@ -312,6 +395,7 @@ function createCmsExtensions() {
 
         const siteFeatures = featuresFor(win);
         function applySettings() {
+            themes.apply(document, settings.theme);
             siteFeatures.forEach(({ id, settingOnly }) => {
                 if (settingOnly || started.has(id) || (!settings.features[id] && !(id === 'moduleTemplate' && hasPendingMigration(win)))) {
                     return;
@@ -336,11 +420,18 @@ function createCmsExtensions() {
         });
 
         ready(() => {
+            // At document-start the parser may not have created <html> yet.
+            themes.apply(document, settings.theme);
             const host = document.createElement('div');
             host.id = 'apicmob-cms-extensions-launcher';
             host.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:99998;width:40px;height:40px;';
             const root = host.attachShadow({ mode: 'open' });
-            root.innerHTML = `<style>:host { color-scheme: light; } a { display:grid;place-items:center;box-sizing:border-box;width:40px;height:40px;color:#4b5e74;background:#fff;border:1px solid #dce2e9;border-radius:6px;box-shadow:0 2px 8px #0001; } a:hover { color:#2563b8;border-color:#82afe2; } a:focus-visible { outline:3px solid #a2c7f0;outline-offset:2px; }</style><a href="${settingsUrl(win)}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}</a>`;
+            root.innerHTML = `<style>
+                :host { color-scheme: light; }
+                a { display:grid; place-items:center; box-sizing:border-box; width:40px; height:40px; color:var(--apic-muted, #4b5e74); background:#fff; border:1px solid var(--apic-line, #dce2e9); border-radius:var(--apic-radius, 6px); box-shadow:0 2px 8px #0001; }
+                a:hover { color:var(--apic-accent, #2563b8); border-color:var(--apic-accent, #82afe2); }
+                a:focus-visible { outline:3px solid var(--apic-accent, #a2c7f0); outline-offset:2px; }
+            </style><a href="${settingsUrl(win)}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}</a>`;
             document.body.appendChild(host);
 
             ['pushState', 'replaceState'].forEach((method) => {
@@ -359,6 +450,240 @@ function createCmsExtensions() {
     }
 
     return { STORAGE_KEY, VERSION, SETTINGS_PARAM, FEATURES, HOSTS, featuresFor, normalizeSettings, readSettings, saveSettings, settingsUrl, isSettingsPage, createVersionSource, mountSettings, hasPendingMigration, boot };
+}
+
+function createCmsThemes() {
+    'use strict';
+
+    const STYLE_ID = 'apicmob-cms-theme-style';
+    const ATTRIBUTE = 'data-apicmob-theme';
+
+    // The native palette is only used by the settings page and its thumbnail.
+    const choices = [
+        {
+            id: 'default', name: '原生', colors: {
+                nav: '#727cf5', end: '#697ef0', logo: '#8079e6', menu: '#f0f2ff', active: '#ffffff24', marker: '#fff',
+                accent: '#5563d6', strong: '#414eb9', wash: '#edf0ff', canvas: '#f6f7fb', head: '#f1f3fa',
+                ink: '#22283d', muted: '#646d82', line: '#e1e5ef', radius: '4px', control: '20px'
+            }
+        },
+        {
+            id: 'ocean', name: '深海蓝', colors: {
+                nav: '#192e50', end: '#0d1930', logo: '#192e50', menu: '#c6d5ee', active: '#29529a', marker: '#badeff',
+                accent: '#235ed8', strong: '#1748af', wash: '#e8f1ff', canvas: '#eff4fb', head: '#eaf0fa',
+                ink: '#152640', muted: '#526785', line: '#dae4f2', radius: '10px', control: '7px'
+            }
+        },
+        {
+            id: 'celadon', name: '青瓷绿', colors: {
+                nav: '#d4ede4', end: '#eaf5ed', logo: '#10594e', menu: '#28584f', active: '#ffffffd9', marker: '#087760',
+                accent: '#087763', strong: '#06584b', wash: '#def4ed', canvas: '#eff6f3', head: '#e8f3ef',
+                ink: '#153b35', muted: '#4c6d65', line: '#d8e8e2', radius: '14px', control: '18px'
+            }
+        },
+        {
+            id: 'clay', name: '赤陶橙', colors: {
+                nav: '#55332f', end: '#2e2026', logo: '#55332f', menu: '#f0dbd0', active: '#844939', marker: '#ffd3b5',
+                accent: '#b44820', strong: '#923313', wash: '#ffebde', canvas: '#f8f3ec', head: '#f7eee4',
+                ink: '#402b25', muted: '#796054', line: '#ebded2', radius: '6px', control: '5px'
+            }
+        }
+    ];
+
+    function normalize(id) {
+        return choices.some((theme) => theme.id === id) ? id : 'default';
+    }
+
+    function variables(theme) {
+        return Object.entries(theme.colors).map(([key, value]) => `--apic-${key}:${value};`).join('');
+    }
+
+    // Only theme presentation. In particular leave sizes, overflow, positioning,
+    // status colors and the background of individual business data cells intact.
+    const css = `
+        ${choices.filter(({ id }) => id !== 'default').map((theme) =>
+            `html[${ATTRIBUTE}="${theme.id}"] { ${variables(theme)} }`).join('\n')}
+
+        /* D2Admin: the logo and menu sit on top of one shared background. */
+        html[data-apicmob-theme] .d2-layout-header-aside-group {
+            background: linear-gradient(165deg, var(--apic-nav), var(--apic-end) 72%) !important;
+        }
+        html[data-apicmob-theme] .d2-layout-header-aside-mask { background: none !important; }
+        html[data-apicmob-theme] .d2-theme-header .logo-group {
+            color: white !important;
+            background: var(--apic-logo) !important;
+        }
+        html[data-apicmob-theme] .appic-header-right {
+            background: #fff !important;
+            box-shadow: inset 0 -1px var(--apic-line);
+        }
+        html[data-apicmob-theme] .appic-header-right .toggle-aside-btn__icon {
+            background: var(--apic-accent) !important;
+            color: #fff !important;
+        }
+        html[data-apicmob-theme] .app-breadcrumb :is(.el-breadcrumb__inner, .no-redirect) { color: var(--apic-muted); }
+        html[data-apicmob-theme] .app-breadcrumb .el-breadcrumb__inner a:hover { color: var(--apic-accent); }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .d2-layout-header-aside-menu-side, .d2-theme-container-aside .el-menu) {
+            background: transparent !important;
+            border-color: transparent !important;
+        }
+        html[data-apicmob-theme] .el-menu--vertical .el-menu--popup { background: var(--apic-nav) !important; }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title) {
+            background: transparent !important;
+            color: var(--apic-menu) !important;
+        }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title) i {
+            color: inherit !important;
+        }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title):hover {
+            background: color-mix(in srgb, var(--apic-menu) 12%, transparent) !important;
+        }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item.is-active, .el-submenu.is-active:not(.is-opened) > .el-submenu__title) {
+            background: var(--apic-active) !important;
+            box-shadow: inset 3px 0 var(--apic-marker);
+            color: var(--apic-marker) !important;
+            font-weight: 600;
+        }
+
+        /* Workspace, open pages and native panels */
+        html[data-apicmob-theme] :is(.d2-theme-container-main-layer, .d2-container-full, .d2-container-full__body, .d2-container-card, .d2-container-card__body) {
+            background-color: var(--apic-canvas) !important;
+            color: var(--apic-ink);
+        }
+        html[data-apicmob-theme] .d2-theme-container-main-body { box-shadow: none !important; }
+        html[data-apicmob-theme] .appic-tags-view-container {
+            background: var(--apic-canvas) !important;
+            box-shadow: inset 0 -1px var(--apic-line) !important;
+        }
+        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item) {
+            background: transparent !important;
+            color: var(--apic-muted) !important;
+            border-radius: var(--apic-control) !important;
+        }
+        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item):is(.active, :hover) {
+            background: #fff !important;
+            color: var(--apic-accent) !important;
+            box-shadow: 0 1px 3px #17223812, inset 0 0 0 1px var(--apic-line);
+        }
+        html[data-apicmob-theme] .appic-tags-view-container .active::before { background: var(--apic-accent) !important; }
+        html[data-apicmob-theme] :is(.appic-table-form-header, .appic-content, .apicmob-gt-panel, .el-card) {
+            border-color: var(--apic-line);
+            border-radius: var(--apic-radius) !important;
+            box-shadow: 0 2px 6px #1d253609, 0 6px 20px #1d253604, 0 0 0 1px var(--apic-line) !important;
+        }
+        html[data-apicmob-theme] :is(.el-dialog, .el-message-box, .apicmob-dialog, .aat-modal, .adb-modal, .adb-prompt, .apu-modal) {
+            border-radius: var(--apic-radius);
+            box-shadow: 0 16px 54px #10192a30, 0 2px 8px #10192a14;
+        }
+        html[data-apicmob-theme] :is(.el-dialog__title, .el-message-box__title, .apicmob-gt-head__title, .apicmob-gt-name, .dlg-head, .apu-head, .aat-hd, .adb-head) {
+            color: var(--apic-ink);
+        }
+
+        /* Primary actions. Element UI also uses --default as a size class. */
+        html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)) {
+            background-color: var(--apic-accent) !important;
+            border-color: var(--apic-accent) !important;
+            color: white !important;
+        }
+        html[data-apicmob-theme] .el-button--primary.is-plain {
+            background-color: var(--apic-wash) !important;
+            border-color: color-mix(in srgb, var(--apic-accent) 38%, white) !important;
+            color: var(--apic-accent) !important;
+        }
+        html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)):not(.is-disabled, :disabled, .is-loading):is(:hover, :active) {
+            background-color: var(--apic-strong) !important;
+            border-color: var(--apic-strong) !important;
+            color: white !important;
+        }
+        html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary):is(.is-disabled, :disabled) { opacity: .5; }
+        html[data-apicmob-theme] :is(.el-button.is-round:not(.is-circle), .aat-btn, :where(#dynamic-report-back-btn)) {
+            border-radius: var(--apic-control) !important;
+        }
+        html[data-apicmob-theme] :is(.el-button--text:not(.apicmob-gt-danger), .el-link--primary, .adb-link):not(.is-disabled, :disabled) {
+            color: var(--apic-accent);
+        }
+        html[data-apicmob-theme] :is(.el-button--text:not(.apicmob-gt-danger), .el-link--primary, .adb-link):not(.is-disabled, :disabled):hover {
+            color: var(--apic-strong);
+        }
+        html[data-apicmob-theme] :is(.el-button, .aat-btn, .apicmob-module-fold-control):focus-visible {
+            outline: 2px solid var(--apic-accent);
+            outline-offset: 2px;
+        }
+
+        /* Inputs, selection, tabs and dropdowns (including portals under body). */
+        html[data-apicmob-theme] :is(.el-input__inner, .el-textarea__inner, .aat-input, .aat-select, .apu-input):not(:disabled, .is-error *, .is-success *) {
+            border-color: color-mix(in srgb, var(--apic-muted) 32%, white);
+        }
+        html[data-apicmob-theme] :is(.el-input__inner, .el-textarea__inner, .aat-input, .aat-select, .apu-input):not(.is-error *, .is-success *):focus,
+        html[data-apicmob-theme] .el-select .el-input.is-focus .el-input__inner:not(.is-error *, .is-success *) {
+            border-color: var(--apic-accent);
+            box-shadow: 0 0 0 3px var(--apic-wash);
+        }
+        html[data-apicmob-theme] :is(.el-tabs__active-bar, .dlg-step-num, .adb-bar-fill) { background-color: var(--apic-accent); }
+        html[data-apicmob-theme] :is(.el-tabs__item, .el-select-dropdown__item, .el-dropdown-menu__item):not(.is-disabled):is(.is-active, .selected, :hover),
+        html[data-apicmob-theme] :is(.el-checkbox, .el-radio):not(.is-disabled) .is-checked + span,
+        html[data-apicmob-theme] .el-switch__label.is-active { color: var(--apic-accent); }
+        html[data-apicmob-theme] :is(.el-switch.is-checked:not(.is-disabled) .el-switch__core, .el-radio__input.is-checked:not(.is-disabled) .el-radio__inner,
+            .el-checkbox__input:is(.is-checked, .is-indeterminate):not(.is-disabled) .el-checkbox__inner, .el-radio-button__orig-radio:checked:not(:disabled) + .el-radio-button__inner) {
+            background-color: var(--apic-accent);
+            border-color: var(--apic-accent);
+        }
+        html[data-apicmob-theme] .el-radio-button__orig-radio:checked:not(:disabled) + .el-radio-button__inner { box-shadow: -1px 0 var(--apic-accent); }
+        html[data-apicmob-theme] :is(.el-select-dropdown__item, .el-dropdown-menu__item):not(.is-disabled):is(.hover, :hover, :focus),
+        html[data-apicmob-theme] :is(.apicmob-module-fold-control, .apicmob-gt-select-all):hover {
+            background-color: var(--apic-wash);
+            color: var(--apic-accent);
+        }
+
+        /* Both table engines duplicate the headers and rows for fixed columns. */
+        html[data-apicmob-theme] :is(.vxe-table, .el-table) {
+            color: var(--apic-ink);
+            font-variant-numeric: tabular-nums;
+        }
+        html[data-apicmob-theme] :is(.vxe-table--header-wrapper, .el-table th.el-table__cell, .el-table th, .apicmob-gt-section__head, .apicmob-dialog .dlg-row-head, .adb-table th, .apu-table th) {
+            background-color: var(--apic-head) !important;
+            color: var(--apic-muted) !important;
+            font-weight: 600;
+        }
+        html[data-apicmob-theme] :is(.vxe-body--row.row--stripe, .el-table--striped .el-table__body tr.el-table__row--striped > td.el-table__cell) {
+            background-color: color-mix(in srgb, var(--apic-head) 36%, white);
+        }
+        html[data-apicmob-theme] :is(.vxe-body--row.row--hover, .vxe-body--row.row--current, .vxe-body--row:hover,
+            .el-table .el-table__body tr:is(.hover-row, .current-row, :hover) > td.el-table__cell, .apicmob-dialog .dlg-row:not(.is-unavailable):has(input:checked)) {
+            background-color: var(--apic-wash);
+        }
+        html[data-apicmob-theme] :is(.vxe-pager--num-btn, .el-pager li):not(.is--disabled, .disabled):is(:hover, .is--active, .active) {
+            color: var(--apic-accent);
+        }
+        html[data-apicmob-theme] :is(.vxe-pager.is--background .vxe-pager--num-btn.is--active, .el-pagination.is-background .el-pager li.active) {
+            background-color: var(--apic-accent);
+            color: white;
+        }
+        html[data-apicmob-theme] :is(.apicmob-dialog, .adb-modal, .apu-modal) input { accent-color: var(--apic-accent); }
+        html[data-apicmob-theme] .apicmob-dialog .dlg-row:has(input:checked) { box-shadow: inset 3px 0 var(--apic-accent); }
+        html[data-apicmob-theme] .apicmob-dialog .dlg-mode:has(input:checked) { color: var(--apic-accent); }
+    `;
+
+    function apply(document, id) {
+        const root = document.documentElement;
+        if (!root) return;
+        const theme = normalize(id);
+        const existing = document.getElementById(STYLE_ID);
+        if (theme === 'default') {
+            root.removeAttribute(ATTRIBUTE);
+            existing?.remove();
+            return;
+        }
+        if (!existing) {
+            const style = document.createElement('style');
+            style.id = STYLE_ID;
+            style.textContent = css;
+            (document.head || root).appendChild(style);
+        }
+        if (root.getAttribute(ATTRIBUTE) !== theme) root.setAttribute(ATTRIBUTE, theme);
+    }
+
+    return { choices, normalize, variables, apply };
 }
 
 function createSessionGuard() {
@@ -10849,7 +11174,7 @@ function createSdkGroupTools() {
     };
 }
 
-    createCmsExtensions().boot(window, {
+    createCmsExtensions(createCmsThemes()).boot(window, {
         sessionGuard: (runtime) => createSessionGuard().boot(window, runtime),
         reportBack: (runtime) => createDynamicReportBackButton().boot(window, runtime),
         moduleTemplate: (runtime) => createModuleApplyTemplate().boot(runtime),

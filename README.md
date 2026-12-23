@@ -4,7 +4,7 @@
 
 1. 安装 Tampermonkey 后，打开[整合脚本安装地址](https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js)，在 Tampermonkey 中确认安装。
 2. 停用原有的动态报表返回按钮、模组套用模板和 SDK 广告位批量上传三个独立脚本，避免重复运行。
-3. 刷新 CMS，点击右下角的设置图标，在独立标签页中配置功能开关。
+3. 刷新 CMS，点击右下角的设置图标，在独立标签页中选择界面主题、配置功能开关。
 
 设置页地址：<https://cms.apicmob.com/?apicmob-cms-settings=1>。需要先安装整合脚本。
 
@@ -16,7 +16,16 @@
 
 - 用户可以在 Tampermonkey 中手动检查更新，也可以在启用更新检查后按其设置定期检查；是否自动安装或需要确认由 Tampermonkey 设置决定。更新完成后刷新 CMS 页面。
 - 原来通过本地文件或复制代码安装的用户，需要先通过上面的安装地址覆盖安装一次，以配置托管更新地址。保持原有脚本名称和命名空间，避免重复安装。
-- 功能开关仍保存在当前浏览器的 CMS 站点存储中，更新脚本不会重置这些设置。
+- 主题和功能开关保存在当前浏览器的站点存储中，更新脚本不会重置这些设置。
+
+## 界面主题（1.11.0）
+
+在[主站设置](https://cms.apicmob.com/?apicmob-cms-settings=1)或 [DSP 设置](https://cms-dsp.apicmob.com/?apicmob-cms-settings=1)顶部点击主题缩略图，即可切换本站的侧栏、页签、筛选面板、表格、按钮和扩展弹窗等样式。两个站点分别记住选择，同一站点已运行新版脚本的标签页会立即同步，无需刷新。
+
+- **原生**（默认）保留 CMS 自带的界面，随时可选回以移除主题样式。
+- **深海蓝**采用藏蓝侧栏、亮蓝主按钮和冷灰蓝工作区。
+- **青瓷绿**采用浅青侧栏、松绿主按钮和圆角面板。
+- **赤陶橙**采用深棕侧栏、陶橙主按钮和暖白工作区。
 
 ## 功能开关
 
@@ -148,4 +157,4 @@ npm test
 
 发布更新时，先提高 `scripts/build.js` 中的 `@version`，同步 `package.json` 和 `src/cms-extensions.js` 中的展示版本，再运行上述构建与检查。将源码和生成的 `cms-extensions.user.js` 一起提交并推送到 `origin/master`。Tampermonkey 通过版本号判断更新，仅推送代码而不提高版本号不会触发正常的版本更新。
 
-`cms-extensions-settings.html` 可以直接打开预览设置界面。本地文件预览的存储与实际 CMS 站点隔离，预览中的开关不会修改 CMS 的设置。
+`cms-extensions-settings.html` 可以直接打开预览设置界面。本地文件预览的存储与实际 CMS 站点隔离，预览中的主题选择和开关不会修改 CMS 的设置。

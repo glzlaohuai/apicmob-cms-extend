@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <title>CMS 扩展设置</title>
+    <style>
+        body {
+            width: 264px;
+            margin: 0;
+            font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+            color: #172b49;
+            background: #fff;
+        }
+        h1 {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            margin: 0;
+            padding: 14px 18px;
+            border-bottom: 1px solid #e5eaf2;
+            font-size: 15px;
+        }
+        nav { padding: 6px; }
+        a {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 14px;
+            border-radius: 8px;
+            text-decoration: none;
+            color: inherit;
+            font-weight: 600;
+        }
+        small { display: block; color: #596c85; font-size: 12px; font-weight: 400; }
+        a:hover, a:focus-visible { background: #eff6ff; color: #1d4ed8; }
+        a:focus-visible { outline: 2px solid #2563eb; }
+        svg { color: #2563eb; }
+    </style>
+</head>
+<body>
+    <h1><img src="icon48.png" alt="" width="24" height="24">CMS 功能扩展</h1>
+    <nav aria-label="站点设置">
+        <a href="https://cms.apicmob.com/?apicmob-cms-settings=1" target="_blank" rel="noopener">
+            <span>CMS 主站设置<small>cms.apicmob.com</small></span>
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M5 15 15 5M5 5h10v10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+        </a>
+        <a href="https://cms-dsp.apicmob.com/?apicmob-cms-settings=1" target="_blank" rel="noopener">
+            <span>DSP 站点设置<small>cms-dsp.apicmob.com</small></span>
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M5 15 15 5M5 5h10v10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+        </a>
+    </nav>
+</body>
+</html>

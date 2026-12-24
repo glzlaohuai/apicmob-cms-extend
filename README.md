@@ -2,17 +2,31 @@
 
 ## 安装
 
+Chrome 扩展和 Tampermonkey 脚本二选一。切换时先停用旧版，在同一浏览器配置下可沿用已保存的主题和功能开关。
+
+### Chrome 扩展（本地加载）
+
+1. 如果拿到的是 ZIP，解压到准备长期保留的文件夹。如果使用项目源码，在项目根目录执行 `npm run build:chrome`，生成 `dist/chrome/`。
+2. 打开 `chrome://extensions/`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。加载后保留该文件夹。
+3. 刷新已打开的 CMS 和 DSP 页面。点击 Chrome 工具栏中的「CMS 功能扩展」，选择「CMS 主站设置」或「DSP 站点设置」。也可以使用页面右下角的设置图标。
+
+扩展采用 Manifest V3，仅在 `https://cms.apicmob.com/*` 和 `https://cms-dsp.apicmob.com/*` 的顶层页面运行，无需安装 Tampermonkey。
+
+### Tampermonkey 脚本
+
 1. 安装 Tampermonkey 后，打开[整合脚本安装地址](https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js)，在 Tampermonkey 中确认安装。
 2. 停用原有的动态报表返回按钮、模组套用模板和 SDK 广告位批量上传三个独立脚本，避免重复运行。
 3. 刷新 CMS，点击右下角的设置图标，在独立标签页中选择界面主题、配置功能开关。
 
-设置页地址：<https://cms.apicmob.com/?apicmob-cms-settings=1>。需要先安装整合脚本。
+### 站点设置
 
-1.3.0 起脚本同时在 DSP 站点 `cms-dsp.apicmob.com` 运行。两个站点的浏览器存储相互隔离，DSP 站点的功能开关在 <https://cms-dsp.apicmob.com/?apicmob-cms-settings=1> 单独设置，每个设置页只列出本站点的功能；右下角的设置图标会打开当前站点的设置页。从旧版本更新后，如果 Tampermonkey 提示脚本新增了匹配站点，需要确认后才会在 DSP 站点生效。
+安装任一版本后，可打开[主站设置](https://cms.apicmob.com/?apicmob-cms-settings=1)或 [DSP 设置](https://cms-dsp.apicmob.com/?apicmob-cms-settings=1)。两个站点分别保存设置，每个设置页只列出本站点的功能。右下角的设置图标会打开当前站点的设置页。脚本从 1.3.0 起支持 DSP，从旧版本更新时，如果 Tampermonkey 提示新增匹配站点，需要确认后才会在 DSP 站点生效。
 
 ## 更新
 
-脚本通过固定的 GitHub Raw 地址提供安装和更新，`@updateURL` 与 `@downloadURL` 已写入安装包。
+**本地 Chrome 扩展**需要手动更新。将新版解压到原目录，或用更新后的源码重新执行 `npm run build:chrome`。在 `chrome://extensions/` 点击「CMS 功能扩展」的重新加载按钮，然后刷新 CMS 和 DSP 页面。
+
+**Tampermonkey 脚本**通过固定的 GitHub Raw 地址提供安装和更新，`@updateURL` 与 `@downloadURL` 已写入安装包。
 
 - 用户可以在 Tampermonkey 中手动检查更新，也可以在启用更新检查后按其设置定期检查；是否自动安装或需要确认由 Tampermonkey 设置决定。更新完成后刷新 CMS 页面。
 - 原来通过本地文件或复制代码安装的用户，需要先通过上面的安装地址覆盖安装一次，以配置托管更新地址。保持原有脚本名称和命名空间，避免重复安装。
@@ -169,16 +183,22 @@ SDK 导航的 SDK 分组下新增“功能组”菜单。页面在 CMS 布局内
 
 ```sh
 npm run build
+npm run build:chrome
 npm run check
 npm test
 ```
 
-根目录只保留一个可安装脚本 `cms-extensions.user.js`。各功能的源码位于 `src/features/`，由整合版统一启动；`src/cms-extensions.js` 管理设置、入口和统一页面监听。修改源码后运行构建，生成无需外部依赖的单文件安装包。
+`npm run build` 生成 `cms-extensions.user.js`，`npm run check` 检查该文件是否与源码一致。`npm run build:chrome` 使用相同的功能代码和主题素材生成 `dist/chrome/`，可将该目录内的文件压缩成 ZIP 供本地安装。两个构建命令可以独立运行。
 
-发布更新时，先提高 `scripts/build.js` 中的 `@version`，同步 `package.json` 和 `src/cms-extensions.js` 中的展示版本，再运行上述构建与检查。将源码和生成的 `cms-extensions.user.js` 一起提交并推送到 `origin/master`。Tampermonkey 通过版本号判断更新，仅推送代码而不提高版本号不会触发正常的版本更新。
+各功能的源码位于 `src/features/`，`src/cms-extensions.js` 管理设置、入口和统一页面监听。扩展图标与工具栏弹窗在 `src/chrome/`。扩展在 `document_start` 进入页面的 `MAIN` 环境，以便访问 Vue 组件并监听启动请求。
+
+发布更新时，同步提高 `package.json` 和 `src/cms-extensions.js` 中的版本号，再运行上述构建与检查。脚本的 `@version` 和扩展的 `version` 由构建生成。将源码和生成的 `cms-extensions.user.js` 一起提交并推送到 `origin/master`。Tampermonkey 通过版本号判断更新，仅推送代码而不提高版本号不会触发正常的版本更新。
 
 `cms-extensions-settings.html` 可以直接打开预览设置界面。本地文件预览的存储与实际 CMS 站点隔离，预览中的主题选择和开关不会修改 CMS 的设置。
 
 主题素材保存在 `src/themes/`。构建时按主题配置读取 WebP 文件并内嵌，缺少文件时构建会失败。正式页面只注入所选款式的样式和图片，切回原生时移除样式。
 
-可选的浏览器回归检查需要本机安装 Playwright 和 Chromium。构建后运行 `node scripts/check-themes.js`，可设置 `CHROMIUM_PATH` 指定浏览器可执行文件，设置 `THEME_SCREENSHOTS` 指定截图目录。测试会拦截两个站点的请求并返回本地模拟页面，不使用真实账号。
+可选的浏览器回归检查需要本机安装 Playwright 和 Chromium，可设置 `CHROMIUM_PATH` 指定浏览器可执行文件。测试会拦截站点请求并返回本地模拟页面，不使用真实账号。
+
+- `npm run check:chrome` 使用临时浏览器配置加载扩展，检查启动时机、工具栏设置入口、站点隔离、旧设置读取和跨标签页同步。请选择支持加载本地扩展的 Chromium 或 Chrome for Testing。
+- `node scripts/check-themes.js` 检查已构建脚本的主题，可以设置 `THEME_SCREENSHOTS` 指定截图目录。

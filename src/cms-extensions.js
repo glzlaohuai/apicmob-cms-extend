@@ -10,7 +10,7 @@
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.12.1';
+    const VERSION = '1.13.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -23,6 +23,7 @@
         Object.freeze({ id: 'sdkOverviewLayout', name: 'SDK 配置总览布局', location: 'SDK / 配置管理 / 配置总览', icon: 'layers' }),
         Object.freeze({ id: 'integrationControl', name: '集成渠道控量展示', location: 'SDK / 集成 / 集成概览', icon: 'settings' }),
         Object.freeze({ id: 'integrationNaming', name: '集成模组渠道命名', location: 'SDK / 集成 / 集成详情', icon: 'layers' }),
+        Object.freeze({ id: 'integrationBatch', name: '集成位置批量设置模组', location: 'SDK / 集成 / 集成概览', icon: 'layers' }),
         Object.freeze({ id: 'sdkResourceReplace', name: 'SDK 辅料替换', location: 'SDK / 配置 / 资源及配置详情 / 辅料与辅料2', icon: 'layers' }),
         Object.freeze({ id: 'sdkResourceDau', name: '引用配置昨日包日活', location: 'SDK / 配置 / 资源 / 引用配置', icon: 'layers', defaultEnabled: false, settingOnly: true }),
         Object.freeze({ id: 'moduleEditToolbar', name: '模组编辑布局', location: '系统管理 / 模组配置编辑', icon: 'settings' }),

@@ -2381,6 +2381,25 @@
         .apicmob-gt-import__select { width: 320px; }
     `;
 
+    const FIELD_INPUTS = `
+                  <el-switch v-if="field.type === 'switch'" v-model="field.ui" active-value="1" inactive-value="0" active-text="开启" inactive-text="关闭" />
+                  <el-input-number v-else-if="field.type === 'number'" v-model="field.ui" size="small" controls-position="right" placeholder="数值" :min="field.min === undefined ? -Infinity : field.min" :max="field.max === undefined ? Infinity : field.max" />
+                  <el-input v-else-if="field.type === 'text'" v-model="field.ui" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 6 }" />
+                  <el-select v-else-if="field.type === 'single_select'" v-model="field.ui" size="small" filterable clearable default-first-option :allow-create="!field.options.length" placeholder="选择一个值">
+                    <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
+                  </el-select>
+                  <el-select v-else-if="field.type === 'select' || field.type === 'string_array' || field.type === 'number_array'" v-model="field.ui" size="small" multiple filterable default-first-option :allow-create="field.type !== 'select' || !field.options.length" :placeholder="field.type === 'number_array' ? '输入数字后回车' : '选择或输入后回车'">
+                    <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
+                  </el-select>
+                  <div v-else-if="field.type === 'range'" class="apicmob-gt-range">
+                    <span>基础值</span>
+                    <el-input-number v-model="field.ui.base" size="small" controls-position="right" />
+                    <span>步长</span>
+                    <el-input-number v-model="field.ui.step" size="small" controls-position="right" />
+                  </div>
+                  <el-input v-else v-model="field.ui" size="small" clearable />
+    `;
+
     const GROUPS_TEMPLATE = `
 <d2-container type="card" class="apicmob-gt">
   <template slot="header">
@@ -2482,22 +2501,7 @@
                   <el-button type="text" icon="el-icon-close" class="apicmob-gt-value__remove" title="移除" @click="removeField(field)" />
                 </div>
                 <div class="apicmob-gt-value__input">
-                  <el-switch v-if="field.type === 'switch'" v-model="field.ui" active-value="1" inactive-value="0" active-text="开启" inactive-text="关闭" />
-                  <el-input-number v-else-if="field.type === 'number'" v-model="field.ui" size="small" controls-position="right" placeholder="数值" :min="field.min === undefined ? -Infinity : field.min" :max="field.max === undefined ? Infinity : field.max" />
-                  <el-input v-else-if="field.type === 'text'" v-model="field.ui" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 6 }" />
-                  <el-select v-else-if="field.type === 'single_select'" v-model="field.ui" size="small" filterable clearable default-first-option :allow-create="!field.options.length" placeholder="选择一个值">
-                    <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
-                  </el-select>
-                  <el-select v-else-if="field.type === 'select' || field.type === 'string_array' || field.type === 'number_array'" v-model="field.ui" size="small" multiple filterable default-first-option :allow-create="field.type !== 'select' || !field.options.length" :placeholder="field.type === 'number_array' ? '输入数字后回车' : '选择或输入后回车'">
-                    <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
-                  </el-select>
-                  <div v-else-if="field.type === 'range'" class="apicmob-gt-range">
-                    <span>基础值</span>
-                    <el-input-number v-model="field.ui.base" size="small" controls-position="right" />
-                    <span>步长</span>
-                    <el-input-number v-model="field.ui.step" size="small" controls-position="right" />
-                  </div>
-                  <el-input v-else v-model="field.ui" size="small" clearable />
+                  ${FIELD_INPUTS}
                 </div>
                 <div v-if="showErrors && fieldError(field)" class="apicmob-gt-error">{{ fieldError(field) }}</div>
                 <div v-else-if="field.description" class="apicmob-gt-sub">{{ field.description }}</div>
@@ -4195,7 +4199,7 @@
 
     return {
         STORAGE_KEY, ACTIVE_CONFIG_TYPE, PAGES, CHANNELS, MENU_MARK,
-        createRequest, listOf, readAll, mapLimit,
+        createRequest, listOf, readAll, mapLimit, readScopeApps, scopeMenu, toggleMenuSelection, FIELD_INPUTS,
         segmentOf, buildFieldTree, uiValueOf, defaultUiValue, serializeValue, displayValue,
         locateField, applyFieldChanges, toSaveShape,
         presetValue, fillPresets, emptyMandatory, migrationProblems, rebuildGaps,

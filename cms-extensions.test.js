@@ -48,11 +48,11 @@ test('settings honor feature defaults and accept only known boolean switches', (
     assert.deepEqual(extensions.normalizeSettings(null), {
         version: 1,
         theme: 'default',
-        features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true, sdkGroupTools: true }
+        features: { sessionGuard: true, reportBack: true, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, integrationBatch: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true, sdkGroupTools: true }
     });
     assert.deepEqual(extensions.normalizeSettings({
         features: { reportBack: false, moduleTemplate: 'false', placementBulk: 0, unknown: true }
-    }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true, sdkGroupTools: true });
+    }).features, { sessionGuard: true, reportBack: false, moduleTemplate: true, placementBulk: true, sdkOverviewLayout: true, integrationControl: true, integrationNaming: true, integrationBatch: true, sdkResourceReplace: true, sdkResourceDau: false, moduleEditToolbar: true, dspDealBatch: true, sdkGroupTools: true });
 });
 
 test('theme is an optional, allowlisted setting independent of boolean switches', () => {
@@ -251,9 +251,9 @@ test('one failed feature does not prevent other features from starting or updati
     const harness = createHarness();
     harness.factories.reportBack = () => { throw new Error('Failed to boot'); };
     extensions.boot(harness.win, harness.factories);
-    assert.deepEqual(harness.starts, ['sessionGuard', 'moduleTemplate', 'placementBulk', 'sdkOverviewLayout', 'integrationControl', 'integrationNaming', 'sdkResourceReplace', 'moduleEditToolbar', 'sdkGroupTools']);
+    assert.deepEqual(harness.starts, ['sessionGuard', 'moduleTemplate', 'placementBulk', 'sdkOverviewLayout', 'integrationControl', 'integrationNaming', 'integrationBatch', 'sdkResourceReplace', 'moduleEditToolbar', 'sdkGroupTools']);
     assert.equal(harness.errors.length, 1);
-    assert.deepEqual(harness.ticks.map(({ id }) => id), ['sessionGuard', 'moduleTemplate', 'placementBulk', 'sdkOverviewLayout', 'integrationControl', 'integrationNaming', 'sdkResourceReplace', 'moduleEditToolbar', 'sdkGroupTools']);
+    assert.deepEqual(harness.ticks.map(({ id }) => id), ['sessionGuard', 'moduleTemplate', 'placementBulk', 'sdkOverviewLayout', 'integrationControl', 'integrationNaming', 'integrationBatch', 'sdkResourceReplace', 'moduleEditToolbar', 'sdkGroupTools']);
 });
 
 test('disabled template feature still resumes an unexpired migration for the current module', () => {
@@ -288,7 +288,7 @@ test('settings links use a separate page without taking over CMS hash routes', (
     assert.equal(new URL(extensions.settingsUrl({ location: { hostname: 'other.example' } })).origin, 'https://cms.apicmob.com');
 });
 
-test('integration display and naming switches start and stop independently', () => {
+test('integration display, naming and batch switches start and stop independently', () => {
     const harness = createHarness({ features: { ...allDisabled, integrationControl: true } });
     extensions.boot(harness.win, harness.factories);
     assert.deepEqual(harness.starts, ['integrationControl']);
@@ -297,6 +297,11 @@ test('integration display and naming switches start and stop independently', () 
     assert.equal(harness.runtimes.integrationControl.isEnabled(), false);
     assert.equal(harness.runtimes.integrationNaming.isEnabled(), true);
     assert.deepEqual(harness.starts, ['integrationControl', 'integrationNaming']);
+    extensions.saveSettings(harness.win, { features: { ...allDisabled, integrationBatch: true } });
+    harness.dispatch();
+    assert.equal(harness.runtimes.integrationNaming.isEnabled(), false);
+    assert.equal(harness.runtimes.integrationBatch.isEnabled(), true);
+    assert.deepEqual(harness.starts, ['integrationControl', 'integrationNaming', 'integrationBatch']);
 });
 
 test('yesterday DAU stays off for existing settings and changes through the existing feature runtime', () => {

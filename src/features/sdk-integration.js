@@ -296,5 +296,5 @@
         observe(win, runtime, update, () => enabled() && INTEGRATION.test(win.location.hash));
     }
 
-    return { channelName, channelControl, defaultModuleName, createQueue, createApi, renderCell, bootOverview, bootNaming };
+    return { OVERVIEW, findComponents, findIntegrationTable, channelName, channelControl, defaultModuleName, createQueue, createApi, renderCell, bootOverview, bootNaming };
 });

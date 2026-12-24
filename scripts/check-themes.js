@@ -11,7 +11,9 @@ const themes = require('../src/features/cms-themes.js');
 const fixture = `<!doctype html><meta charset="utf-8">
 <style>
 body{margin:0;font:14px/1.6 system-ui}
-.d2-layout-header-aside-group{display:grid;grid-template-columns:210px 1fr;height:100vh}
+.d2-layout-header-aside-group{display:grid;grid-template-columns:210px 1fr;grid-template-rows:60px 1fr;height:100vh}
+.d2-theme-header{grid-column:span 2;display:grid;grid-template-columns:210px 1fr;height:60px}
+.logo-group{display:flex;align-items:center;justify-content:center;gap:6px;background:#727cf5;color:white}
 .el-menu-item,.appic-header-right,.appic-table-form-header,.appic-content,.dlg-head,.adb-head{padding:16px 20px}
 .appic-content,.appic-table-form-header{margin:16px}
 .el-button,.el-input__inner{height:32px;border:1px solid #eee;padding:0 18px}
@@ -23,8 +25,12 @@ td,th{padding:8px 12px}
 .el-select-dropdown,.adb-modal,.apicmob-dialog{margin:24px;padding:0 0 18px;background:white}
 </style>
 <div class="d2-layout-header-aside-group">
+    <div class="d2-theme-header">
+        <div class="logo-group"><div><div class="bage-wrapper"><img data-logo-open src="data:image/gif;base64,R0lGODlhAQABAAAAACw=#/logo/all.png"><span class="suffix-bage">DSP</span></div><img data-logo-collapsed src="data:image/gif;base64,R0lGODlhAQABAAAAACw=#/logo/icon-only.png" hidden><div>v8.3.4</div></div></div>
+        <div class="appic-header-right">CMS　/　应用管理</div>
+    </div>
     <div class="d2-theme-container-aside"><div class="el-menu"><div class="el-menu-item">数据统计</div><div class="el-menu-item is-active">应用管理</div></div></div>
-    <div class="d2-container-full"><div class="appic-header-right">CMS　/　应用管理</div>
+    <div class="d2-container-full">
     <div class="appic-table-form-header">
         <input class="el-input__inner" placeholder="应用名称"> <button class="el-button el-button--primary">查询</button>
         <button class="el-button el-button--danger">删除</button>
@@ -104,7 +110,9 @@ async function checkSite(browser, hostname) {
         await pick(page, id);
         const sample = page.locator('.sample');
         const portrait = await sample.locator('.d2-theme-container-aside').evaluate(node => getComputedStyle(node).backgroundImage);
+        const sampleLogo = await sample.locator('.logo-group img').evaluate(node => getComputedStyle(node).content);
         assert.equal(portrait.includes('data:image/webp;base64,'), !!assets, id);
+        assert.ok(sampleLogo.includes('data:image/svg+xml,'), id);
         await sample.locator('[data-detail="0"]').click();
         assert.ok(await sample.locator('dialog').isVisible());
         await page.keyboard.press('Escape');
@@ -116,6 +124,8 @@ async function checkSite(browser, hostname) {
             const style = selector => getComputedStyle(document.querySelector(selector));
             return {
                 sidebar: style('.d2-theme-container-aside').backgroundImage,
+                logoOpen: style('[data-logo-open]').content,
+                logoCollapsed: style('[data-logo-collapsed]').content,
                 danger: style('.el-button--danger').backgroundColor,
                 cell: style('tr td:last-child').backgroundColor,
                 art: ['.appic-table-form-header', '.el-button--primary', '.vxe-table--header-wrapper', '.dlg-head', '.adb-head']
@@ -124,6 +134,8 @@ async function checkSite(browser, hostname) {
             };
         });
         assert.equal(state.sidebar, portrait);
+        assert.equal(state.logoOpen, sampleLogo, id);
+        assert.ok(state.logoCollapsed.includes('data:image/svg+xml,') && state.logoCollapsed !== state.logoOpen, id);
         assert.deepEqual(state.art, Array(5).fill(!!assets), id);
         assert.equal(state.danger, 'rgb(220, 30, 40)');
         assert.equal(state.cell, 'rgb(236, 252, 231)');
@@ -153,6 +165,7 @@ async function checkSite(browser, hostname) {
     await page.locator('.apply').click();
     await active(null);
     assert.equal(await cms.locator('#apicmob-cms-theme-style').count(), 0);
+    assert.equal(await cms.locator('[data-logo-open]').evaluate(node => getComputedStyle(node).content), 'normal');
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
     await context.close();

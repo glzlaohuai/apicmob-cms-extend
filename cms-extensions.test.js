@@ -92,6 +92,14 @@ test('theme gallery has four base choices and eight distinct illustrated workspa
     assert.deepEqual(themes.groups, ['基础主题', '魔兽争霸', '迪士尼', '影之刃零']);
     assert.deepEqual(themes.groups.map(group => themes.choices.filter(theme => theme.group === group).length), [4, 3, 3, 2]);
     assert.equal(new Set(themes.choices.map(theme => theme.id)).size, 12);
+    assert.equal(new Set(themes.choices.map(theme => theme.styles['brand-all'])).size, 12);
+    assert.equal(new Set(themes.choices.map(theme => theme.styles['brand-icon'])).size, 12);
+    for (const theme of themes.choices) {
+        const sheet = themes.sheet(theme);
+        assert.ok(sheet.includes('--apic-brand-all:url("data:image/svg+xml,'));
+        assert.ok(sheet.includes('--apic-brand-icon:url("data:image/svg+xml,'));
+        assert.match(sheet, /\.d2-theme-header \.logo-group img/);
+    }
     const skins = themes.choices.filter(theme => theme.assets);
     assert.equal(new Set(skins.map(theme => theme.styles.frame)).size, 8);
     assert.equal(new Set(skins.map(theme => theme.assets.portrait)).size, 8);

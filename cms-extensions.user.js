@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.12.0
+// @version      1.12.1
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量和模组渠道命名、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions(themes, createGallery) {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.12.0';
+    const VERSION = '1.12.1';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -150,60 +150,111 @@ function createCmsExtensions(themes, createGallery) {
                 ${themes.choices.map((theme) => `
                     :host([data-theme="${theme.id}"]), .preview-${theme.id} { ${themes.variables(theme)} }
                 `).join('')}
-                :host { display: block; min-height: 100vh; background: var(--apic-canvas); color: var(--apic-ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: 0; color-scheme: light; }
+                :host {
+                    display: block; min-height: 100vh;
+                    background: radial-gradient(900px 380px at 50% 0%, color-mix(in srgb, var(--apic-wash) 55%, transparent), transparent 72%), var(--apic-canvas);
+                    color: var(--apic-ink);
+                    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+                    letter-spacing: 0; color-scheme: light;
+                }
                 *, *::before, *::after { box-sizing: border-box; }
                 a { color: inherit; text-decoration: none; }
                 svg { display: block; flex: none; }
-                .topbar { position: sticky; top: 0; z-index: 2; min-height: 68px; padding: 12px 32px; border-bottom: 1px solid var(--apic-line); background: #fff; display: flex; align-items: center; gap: 24px; }
-                .brand { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 600; }
-                .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: white; background: var(--apic-accent); }
-                .current { border-left: 1px solid var(--apic-line); padding-left: 20px; color: var(--apic-muted); font-size: 13px; }
-                .current b { color: var(--apic-strong); margin-left: 4px; }
-                :host([data-skin]) .topbar { background: linear-gradient(100deg,#fff 28%,#ffffffe0 60%,#fff 89%),var(--apic-scene) center 44%/cover; border-color: var(--apic-edge); }
-                :host([data-skin]) .brand-mark { background: var(--apic-relic, var(--apic-crest)) center / 67% no-repeat,var(--apic-grain),var(--apic-nav); box-shadow: var(--apic-rim); border-radius: var(--apic-control); }
+                .topbar {
+                    position: sticky; top: 0; z-index: 10; min-height: 64px; padding: 10px 32px;
+                    border-bottom: 1px solid color-mix(in srgb, var(--apic-line) 85%, transparent);
+                    background: color-mix(in srgb, #ffffff 86%, var(--apic-canvas));
+                    backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+                    display: flex; align-items: center; gap: 16px;
+                }
+                .brand { display: flex; align-items: center; gap: 11px; font-size: 16px; font-weight: 650; letter-spacing: .2px; }
+                .brand-mark {
+                    display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px;
+                    color: #ffffff; background: linear-gradient(155deg, var(--apic-accent), var(--apic-strong));
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 2px 6px -1px color-mix(in srgb, var(--apic-accent) 40%, transparent);
+                }
+                .current {
+                    display: inline-flex; align-items: center; gap: 5px;
+                    padding: 4px 12px; border-radius: 999px;
+                    background: color-mix(in srgb, var(--apic-wash) 55%, #ffffff);
+                    border: 1px solid color-mix(in srgb, var(--apic-accent) 20%, var(--apic-line));
+                    color: var(--apic-muted); font-size: 12.5px;
+                }
+                .current b { color: var(--apic-strong); font-weight: 600; }
+                :host([data-skin]) .brand-mark {
+                    background: var(--apic-relic, var(--apic-crest)) center / var(--apic-crest-size, 68%) no-repeat, linear-gradient(155deg, var(--apic-badge, var(--apic-logo)), color-mix(in srgb, var(--apic-badge, var(--apic-logo)) 80%, #000000));
+                    box-shadow: var(--apic-rim), 0 2px 6px rgba(15, 23, 42, .18);
+                    border-radius: var(--apic-control);
+                }
                 :host([data-skin]) .brand-mark svg { display: none; }
-                :host([data-skin]) .features { border-radius: var(--apic-radius); box-shadow: inset 0 0 0 2px var(--apic-face),inset 0 0 0 3px var(--apic-line); }
-                :host([data-skin]) .feature-icon { border-radius: var(--apic-control); background: var(--apic-grain),var(--apic-head); }
-                :host([data-skin]) input:checked + .switch-track { background: var(--apic-grain),linear-gradient(var(--apic-light),var(--apic-shadow)); }
-                .back { display: flex; align-items: center; gap: 6px; color: var(--apic-muted); font-size: 13px; white-space: nowrap; }
-                .back svg { width: 16px; }
-                .back:hover { color: var(--apic-accent); }
-                .save-status { display: flex; align-items: center; gap: 5px; margin-left: auto; color: var(--apic-muted); font-size: 12px; }
-                .save-status[data-error="true"] { color: #b42339; }
+                :host([data-skin]) input:checked + .switch-track {
+                    background: linear-gradient(180deg, color-mix(in srgb, var(--apic-light) 30%, var(--apic-accent)), var(--apic-strong));
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .26);
+                }
+                .back {
+                    display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px;
+                    border-radius: 8px; border: 1px solid var(--apic-line); background: #ffffff;
+                    color: var(--apic-ink); font-size: 13px; font-weight: 500; white-space: nowrap;
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+                    transition: border-color .15s ease, color .15s ease, box-shadow .15s ease;
+                }
+                .back svg { width: 15px; color: var(--apic-muted); transition: color .15s ease, transform .15s ease; }
+                .back:hover { color: var(--apic-accent); border-color: color-mix(in srgb, var(--apic-accent) 42%, var(--apic-line)); box-shadow: 0 2px 6px rgba(15, 23, 42, .06); }
+                .back:hover svg { color: var(--apic-accent); transform: translateX(-1.5px); }
+                .save-status { display: flex; align-items: center; gap: 5px; margin-left: auto; color: var(--apic-muted); font-size: 12.5px; }
+                .save-status[data-error="true"] { color: #b42339; font-weight: 500; }
                 .save-status[data-error="true"] svg { display: none; }
-                .save-status svg { width: 15px; color: #228059; }
-                main { max-width: 1152px; margin: 0 auto; padding: 28px 32px 32px; }
-                .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 18px; }
-                h1, h2 { margin: 0; font-size: 21px; line-height: 1.4; font-weight: 600; }
+                .save-status svg { width: 15px; color: #16805c; }
+                main { max-width: 1152px; margin: 0 auto; padding: 28px 32px 36px; }
+                .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 16px; }
+                h1, h2 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spacing: -.1px; }
                 .hint, .count, footer { color: var(--apic-muted); font-size: 13px; }
+                .count { padding: 2px 10px; border-radius: 999px; background: color-mix(in srgb, var(--apic-head) 75%, #ffffff); border: 1px solid var(--apic-line); font-size: 12px; font-weight: 500; }
                 .switch-control input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: pointer; }
-                .features { padding: 0 24px; background: white; border: 1px solid var(--apic-line); border-radius: 14px; }
-                .feature { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 16px; min-height: 86px; padding: 16px 0; cursor: pointer; }
-                .feature + .feature { border-top: 1px solid var(--apic-line); }
-                .feature-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--apic-accent); background: var(--apic-wash); }
-                .feature-name { display: block; margin-bottom: 4px; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
-                .feature-location { display: block; color: var(--apic-muted); font-size: 12px; overflow-wrap: anywhere; }
-                .switch-group { display: flex; align-items: center; gap: 12px; }
-                .switch-state { min-width: 39px; color: var(--apic-muted); font-size: 12px; }
-                .switch-control { position: relative; display: block; width: 40px; height: 24px; flex: none; }
-                .switch-track { display: block; width: 40px; height: 24px; background: #b4bcca; border-radius: 12px; transition: background 120ms; }
-                .switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; background: #fff; border-radius: 50%; box-shadow: 0 1px 3px #0002; transition: transform 120ms; }
+                .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+                .feature {
+                    display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 14px;
+                    min-height: 78px; padding: 15px 18px; cursor: pointer;
+                    background: #ffffff; border: 1px solid var(--apic-line); border-radius: 12px;
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+                    transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+                }
+                .feature:only-child { grid-column: 1 / -1; }
+                .feature:hover {
+                    border-color: color-mix(in srgb, var(--apic-accent) 38%, var(--apic-line));
+                    box-shadow: 0 6px 16px -6px rgba(15, 23, 42, .08);
+                }
+                .feature-icon {
+                    display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px;
+                    color: var(--apic-accent); background: var(--apic-wash);
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .65), inset 0 0 0 1px color-mix(in srgb, var(--apic-accent) 14%, transparent);
+                }
+                .feature-name { display: block; margin-bottom: 3px; font-size: 14.5px; font-weight: 600; color: var(--apic-ink); overflow-wrap: anywhere; }
+                .feature-location { display: block; color: var(--apic-muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+                .switch-group { display: flex; align-items: center; gap: 10px; }
+                .switch-state { min-width: 38px; text-align: right; color: var(--apic-muted); font-size: 12px; }
+                .switch-control { position: relative; display: block; width: 42px; height: 24px; flex: none; }
+                .switch-track { display: block; width: 42px; height: 24px; background: #c3cbd8; border-radius: 12px; box-shadow: inset 0 1px 2px rgba(15, 23, 42, .12); transition: background 140ms ease; }
+                .switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; background: #ffffff; border-radius: 50%; box-shadow: 0 1px 3px rgba(15, 23, 42, .22); transition: transform 140ms ease; }
                 input:checked + .switch-track { background: var(--apic-accent); }
-                input:checked + .switch-track::after { transform: translateX(16px); }
-                input:focus-visible + :is(.card, .switch-track) { outline: 2px solid var(--apic-accent); outline-offset: 4px; }
-                footer { padding-top: 16px; text-align: right; font-size: 12px; }
-                @media (prefers-reduced-motion: reduce) { .card, .switch-track, .switch-track::after { transition: none; } }
+                input:checked + .switch-track::after { transform: translateX(18px); }
+                input:focus-visible + :is(.card, .switch-track) { outline: 2px solid var(--apic-accent); outline-offset: 3px; }
+                footer { padding-top: 20px; text-align: right; font-size: 12px; opacity: .82; }
+                @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+                @media (max-width: 820px) {
+                    .features { grid-template-columns: minmax(0, 1fr); }
+                }
                 @media (max-width: 740px) {
-                    .topbar { min-height: 60px; gap: 8px 12px; flex-wrap: wrap; padding: 12px 20px; }
-                    .current { font-size: 12px; padding-left: 8px; }
-                    .back { margin-left: auto; }
-                    .save-status { order: 1; width: 100%; }
-                    main { padding: 28px 20px; }
+                    .topbar { min-height: 58px; gap: 8px 10px; flex-wrap: wrap; padding: 10px 18px; }
+                    .current { font-size: 12px; padding: 3px 10px; }
+                    .back { margin-left: auto; padding: 5px 10px; font-size: 12.5px; }
+                    .save-status { order: 1; width: 100%; margin-left: 0; }
+                    main { padding: 22px 18px 28px; }
                     .heading { margin-bottom: 14px; }
                     .hint { flex-basis: 100%; }
-                    .features { padding: 0 14px; }
-                    .feature { grid-template-columns: 34px minmax(0, 1fr) 40px; gap: 10px; }
-                    .feature-icon { width: 34px; height: 34px; }
+                    .feature { grid-template-columns: 34px minmax(0, 1fr) 42px; gap: 10px; padding: 13px 14px; min-height: 68px; }
+                    .feature-icon { width: 34px; height: 34px; border-radius: 8px; }
                     .feature-name { font-size: 14px; }
                     .switch-state { display: none; }
                 }
@@ -374,12 +425,24 @@ function createCmsExtensions(themes, createGallery) {
             const root = host.attachShadow({ mode: 'open' });
             root.innerHTML = `<style>
                 :host { color-scheme: light; }
-                a { display:grid; place-items:center; box-sizing:border-box; width:40px; height:40px; border:1px solid var(--apic-line, #dce2e9); border-radius:var(--apic-radius, 6px);
-                    background: var(--apic-launch, white); color:var(--apic-launch-ink, var(--apic-muted, #4b5e74)); box-shadow:var(--apic-rim, 0 2px 8px #0001); }
+                a {
+                    display:grid; place-items:center; box-sizing:border-box; width:40px; height:40px;
+                    border:1px solid color-mix(in srgb, var(--apic-line, #dce2e9) 85%, transparent);
+                    border-radius:var(--apic-radius, 10px);
+                    background: var(--apic-launch, #ffffff);
+                    color:var(--apic-launch-ink, var(--apic-muted, #4b5e74));
+                    box-shadow: var(--apic-rim, inset 0 1px 0 #ffffff), 0 4px 14px rgba(15, 23, 42, .14), 0 1px 3px rgba(15, 23, 42, .08);
+                    transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, color .16s ease;
+                }
                 a svg:first-child { display:var(--apic-sliders, block); }
                 a svg:last-child { display:var(--apic-gear, none); }
-                a:hover { color:var(--apic-metal, var(--apic-accent, #2563b8)); border-color:var(--apic-accent, #82afe2); }
-                a:focus-visible { outline:3px solid var(--apic-accent, #a2c7f0); outline-offset:2px; }
+                a:hover {
+                    transform: translateY(-1px);
+                    color:var(--apic-metal, var(--apic-accent, #2563b8));
+                    border-color:var(--apic-accent, #82afe2);
+                    box-shadow: var(--apic-rim, inset 0 1px 0 #ffffff), 0 8px 20px rgba(15, 23, 42, .20), 0 2px 5px rgba(15, 23, 42, .10);
+                }
+                a:focus-visible { outline:2px solid var(--apic-accent, #2563b8); outline-offset:2px; }
             </style><a href="${settingsUrl(win)}" target="_blank" rel="noopener" title="CMS 扩展设置" aria-label="CMS 扩展设置">${icon('settings')}${icon('gear')}</a>`;
             document.body.appendChild(host);
 
@@ -404,194 +467,244 @@ function createCmsExtensions(themes, createGallery) {
 function createCmsSkins(images) {
     'use strict';
 
-    // The illustration is shared by the cover, scene and masked portrait. Local
-    // previews use the source files, the installed script supplies data URLs.
+    const WORDMARK = 'M2.5 0H15V3H3.5V6H13.2C14.3 6 15 6.7 15 7.8V12.5C15 13.9 13.9 15 12.5 15H0V12H11.5V9H1.8C.7 9 0 8.3 0 7.2V2.5C0 1.1 1.1 0 2.5 0ZM18 0H22L26.5 6.2L31 0H35L28.3 9V15H24.7V9ZM39.5 0H52V3H40.5V6H50.2C51.3 6 52 6.7 52 7.8V12.5C52 13.9 50.9 15 49.5 15H37V12H48.5V9H38.8C37.7 9 37 8.3 37 7.2V2.5C37 1.1 38.1 0 39.5 0ZM55 0H70V3H64.3V15H60.7V3H55ZM73 0H87V3H76.5V6H85.5V9H76.5V12H87V15H73ZM90 0H94.2L100 8.2L105.8 0H110V15H106.5V5.4L101.2 12.8H98.8L93.5 5.4V15H90Z';
+
+    // Eight art-directed collector's skins. Official character and scene files
+    // stay unaltered on disk; CSS framing, tonal scrims and hairline filigree
+    // integrate them into an editorial-grade workspace without visual clutter.
     const skins = [
         {
             id: 'frost', name: '冰封王座', group: '魔兽争霸', subject: '阿尔萨斯 · 霜之哀伤',
             colors: {
-                nav: '#122436', end: '#050f1b', logo: '#0c1d32', menu: '#d1e8f6', active: '#123c56', marker: '#92efff',
-                accent: '#086484', strong: '#02425f', wash: '#d9f5ff', canvas: '#d5e2ea', head: '#c2d9e6',
-                ink: '#122e43', muted: '#40596b', line: '#a2bbcc', radius: '3px', control: '3px'
+                nav: '#101f30', end: '#070f1a', logo: '#0c1827', menu: '#c9dfef', active: '#153a54', marker: '#8be9fd',
+                accent: '#0c6a8a', strong: '#084f69', wash: '#e4f4fa', canvas: '#eff4f8', head: '#e6eef5',
+                ink: '#102638', muted: '#4e677a', line: '#d0dde8', radius: '8px', control: '6px'
             },
             styles: {
-                metal: '#87d5f6', edge: '#42657f', face: '#eff8fd', light: '#37bfe7', shadow: '#021931',
-                grain: 'repeating-linear-gradient(119deg, #b6fbff15 0 1px, transparent 2px 12px, #02132609 13px 14px, transparent 15px 27px)',
-                cut: 'M6 0H94L100 5V27L94 32H6L0 27V5Z',
-                rim: 'inset 0 0 0 1px #bbebff, inset 0 0 0 3px #325372, inset 0 0 11px 3px #64eaff80',
-                glyph: '<path d="M16 1l3 13-3 10-3-10zM4 12l6 4 3 6-6-1zm24 0-6 4-3 6 6-1zM16 24v6M10 27l6-3 6 3"/>'
+                metal: '#7dd8f7', edge: '#2d4d66', face: '#f8fbfd', light: '#2ca9cf', shadow: '#072a3d',
+                backdrop: '#070d16',
+                grain: 'linear-gradient(135deg, rgba(146,239,255,.06) 0%, transparent 45%, rgba(7,15,26,.04) 100%)',
+                rim: 'inset 0 1px 0 rgba(190,242,255,.38), inset 0 0 0 1px rgba(125,216,247,.26)',
+                glyph: '<path d="M16 3l2.6 10.5L16 21l-2.6-7.5zM7 12.5l5 3 2 5-5-.8zm18 0-5 3-2 5 5-.8zM16 22v7M11.5 26l4.5-2.5 4.5 2.5"/>'
             }
         },
         {
             id: 'alliance', name: '人族荣耀', group: '魔兽争霸', subject: '乌瑟尔 · 洛丹伦',
             colors: {
-                nav: '#1f3963', end: '#0b1632', logo: '#152c51', menu: '#f2ebd1', active: '#224e91', marker: '#ffe195',
-                accent: '#244f90', strong: '#172f65', wash: '#fff0c9', canvas: '#e6dbc5', head: '#eddeb9',
-                ink: '#292538', muted: '#57492d', line: '#c6ae78', radius: '5px', control: '4px'
+                nav: '#172b4d', end: '#0b1529', logo: '#122340', menu: '#eae3ce', active: '#21457d', marker: '#f6d889',
+                accent: '#234e94', strong: '#18386e', wash: '#eef3fc', canvas: '#f6f4ee', head: '#efeae0',
+                ink: '#1c2436', muted: '#5c6070', line: '#ddd5c5', radius: '8px', control: '6px'
             },
             styles: {
-                metal: '#efc363', edge: '#8a642e', face: '#fffaf0', light: '#4777bd', shadow: '#0e1e46',
-                grain: 'repeating-linear-gradient(90deg,#ffe7af10 0 1px,transparent 2px 5px), linear-gradient(115deg,transparent 22%,#fff2 44%,transparent 57%)',
-                rim: 'inset 0 0 0 1px #ffedac, inset 0 0 0 3px #95622d, inset 0 0 0 4px #fff1be73',
-                glyph: '<path d="M16 2 28 7l-2 13-10 10L6 20 4 7zM16 6v19M9 10l4 3h6l4-3-2 8H11z"/>'
+                metal: '#e8c167', edge: '#7c6134', face: '#fcfbf8', light: '#3f6fb8', shadow: '#12264f',
+                backdrop: '#090e1c',
+                grain: 'linear-gradient(135deg, rgba(246,216,137,.07) 0%, transparent 48%, rgba(18,35,64,.03) 100%)',
+                rim: 'inset 0 1px 0 rgba(255,241,196,.42), inset 0 0 0 1px rgba(232,193,103,.28)',
+                glyph: '<path d="M16 3 27 7.5l-1.8 11.8L16 28.5 6.8 19.3 5 7.5zM16 7.5v16.5M10.5 11.5l3.5 2.2h4l3.5-2.2-1.6 6.5h-7.8z"/>'
             }
         },
         {
             id: 'horde', name: '部落战歌', group: '魔兽争霸', subject: '萨尔 · 毁灭之锤',
             colors: {
-                nav: '#3c211b', end: '#1f1311', logo: '#351614', menu: '#f7dfbf', active: '#86271b', marker: '#ffd186',
-                accent: '#a3321e', strong: '#732315', wash: '#ffe5cb', canvas: '#e2d2bc', head: '#e4c9a7',
-                ink: '#3c211d', muted: '#664431', line: '#bc9974', radius: '2px', control: '2px'
+                nav: '#281714', end: '#140b0a', logo: '#201210', menu: '#ebd8c3', active: '#632219', marker: '#f7c87e',
+                accent: '#a33320', strong: '#7d2415', wash: '#fcedea', canvas: '#f6f2ed', head: '#efe7de',
+                ink: '#2b1b18', muted: '#69534a', line: '#dfd3c5', radius: '6px', control: '5px'
             },
             styles: {
-                metal: '#f5ba6b', edge: '#795036', face: '#fff8ee', light: '#cf5524', shadow: '#42150c',
-                grain: 'repeating-linear-gradient(4deg,#15090110 0 1px,transparent 2px 5px,#ffc88913 6px 7px,transparent 8px 11px),repeating-linear-gradient(91deg,#1a07050b 0 2px,transparent 3px 43px)',
-                rim: 'inset 0 2px #ffcc80, inset 0 -3px #3e1b0f, inset 2px 0 #c58045, inset -2px 0 #80411f',
-                glyph: '<path d="M16 2 6 14l-4-2 7 14 2-5-1-6 6-5 6 5-1 6 2 5 7-14-4 2zM16 14l-3 6 3 10 3-10z"/>'
+                metal: '#eba95c', edge: '#6e4933', face: '#fcfaf7', light: '#c94c2e', shadow: '#4d170e',
+                backdrop: '#0f0807',
+                grain: 'linear-gradient(135deg, rgba(247,200,126,.07) 0%, transparent 46%, rgba(40,23,20,.04) 100%)',
+                rim: 'inset 0 1px 0 rgba(255,222,173,.36), inset 0 0 0 1px rgba(235,169,92,.26)',
+                glyph: '<path d="M16 3.5 7.5 14l-3.5-1.6 6 12.2 1.8-4.4-.8-5.2 5-4.2 5 4.2-.8 5.2 1.8 4.4 6-12.2-3.5 1.6zM16 14.5l-2.6 5.2L16 28.5l2.6-8.8z"/>'
             }
         },
         {
             id: 'magic', name: '奇梦星空', group: '迪士尼', subject: '米奇和米妮 · 烟花城堡',
             colors: {
-                nav: '#262054', end: '#121333', logo: '#241e52', menu: '#ebe7ff', active: '#553a95', marker: '#ffe7a3',
-                accent: '#6644b9', strong: '#3b277b', wash: '#eee8ff', canvas: '#edeafa', head: '#e9e3fa',
-                ink: '#282249', muted: '#554a79', line: '#c9beeb', radius: '20px', control: '22px'
+                nav: '#1f1a48', end: '#100f29', logo: '#19153c', menu: '#e4e0fa', active: '#42307d', marker: '#fce39c',
+                accent: '#5c43b8', strong: '#452f94', wash: '#f0ecfc', canvas: '#f4f3fa', head: '#ece9f7',
+                ink: '#211c3d', muted: '#5d557d', line: '#d9d3ec', radius: '12px', control: '8px'
             },
             styles: {
-                metal: '#ffda87', edge: '#ac83c8', face: '#fffcff', light: '#9875e5', shadow: '#42247e',
-                grain: 'radial-gradient(ellipse at 50% -35%,#fff6,transparent 63%),' + tile('<path fill="#ffdc95" opacity=".65" d="M8 3l.8 3.2L12 7l-3.2.8L8 11l-.8-3.2L4 7l3.2-.8z"/><circle cx="38" cy="22" r="1" fill="#fff" opacity=".6"/>'),
-                rim: 'inset 0 0 0 1px #ffe8ac, inset 0 2px 3px #fff8, inset 0 -3px 4px #24104b66',
-                glyph: '<circle cx="7.5" cy="9" r="5.5" fill="url(#m)"/><circle cx="24.5" cy="9" r="5.5" fill="url(#m)"/><circle cx="16" cy="19" r="10" fill="url(#m)"/>'
+                metal: '#f6d68b', edge: '#7562ad', face: '#fcfbff', light: '#8367dc', shadow: '#2f1d6b',
+                backdrop: '#110f2b',
+                grain: 'radial-gradient(ellipse at 75% 0%, rgba(252,227,156,.09), transparent 60%)',
+                rim: 'inset 0 1px 0 rgba(255,244,212,.42), inset 0 0 0 1px rgba(246,214,139,.25)',
+                glyph: '<circle cx="8.5" cy="9.5" r="4.3"/><circle cx="23.5" cy="9.5" r="4.3"/><circle cx="16" cy="18.6" r="8"/>'
             }
         },
         {
             id: 'princess', name: '公主童话', group: '迪士尼', subject: '灰姑娘 · 水晶鞋',
             colors: {
-                nav: '#673049', end: '#351b3a', logo: '#602948', menu: '#ffe7ed', active: '#9b4768', marker: '#fff2c3',
-                accent: '#a03762', strong: '#81234e', wash: '#ffe9ed', canvas: '#f8e8e5', head: '#fae0e2',
-                ink: '#482336', muted: '#76485a', line: '#e1b8b9', radius: '22px 6px', control: '15px 4px'
+                nav: '#4a2238', end: '#261222', logo: '#3f1c30', menu: '#f7e4ea', active: '#7d3656', marker: '#fceabe',
+                accent: '#9c3a62', strong: '#7a284a', wash: '#fbedf2', canvas: '#faf4f6', head: '#f4e9ed',
+                ink: '#361c2a', muted: '#735161', line: '#e6d3da', radius: '12px', control: '8px'
             },
             styles: {
-                metal: '#ffdfa0', edge: '#bb825e', face: '#fffafa', light: '#d76b90', shadow: '#7e234e',
-                grain: 'radial-gradient(ellipse at 45% 0%,#fff5,transparent 57%),repeating-linear-gradient(135deg,#ffdcab26 0 1px,transparent 1px 16px)',
-                rim: 'inset 0 0 0 1px #ffe5bc, inset 0 0 0 3px #b35171, inset 0 0 0 4px #ffb9b761',
-                glyph: '<path d="M4 9l7 6 5-10 5 10 7-6-4 13H8zM9 26h14M16 14l2 3-2 3-2-3z"/><circle cx="4" cy="7" r="1"/><circle cx="28" cy="7" r="1"/>'
+                metal: '#f2d29b', edge: '#966176', face: '#fffcfd', light: '#c45c84', shadow: '#591b37',
+                backdrop: '#241120',
+                grain: 'radial-gradient(ellipse at 70% 0%, rgba(255,233,204,.10), transparent 58%)',
+                rim: 'inset 0 1px 0 rgba(255,241,219,.45), inset 0 0 0 1px rgba(242,210,155,.28)',
+                glyph: '<path d="M5 11l6 5 5-9.5 5 9.5 6-5-3.4 11.5H8.4zM9 25.5h14M16 14.5l1.8 2.6-1.8 2.6-1.8-2.6z"/>'
             }
         },
         {
             id: 'frozen', name: '冰雪奇缘', group: '迪士尼', subject: '艾莎和雪宝 · 冰雪宫殿',
             colors: {
-                nav: '#1c5277', end: '#203963', logo: '#1b496c', menu: '#edfeff', active: '#246b92', marker: '#d6ffff',
-                accent: '#136e96', strong: '#135678', wash: '#d6f6ff', canvas: '#e2f2ff', head: '#d5edff',
-                ink: '#163955', muted: '#385b7c', line: '#a1d1ea', radius: '12px 2px', control: '10px 2px'
+                nav: '#163d5c', end: '#0d243b', logo: '#12334f', menu: '#e3f6fc', active: '#1e5880', marker: '#bff6ff',
+                accent: '#126e96', strong: '#0d5373', wash: '#e4f5fc', canvas: '#eff6fb', head: '#e4f0f8',
+                ink: '#13314a', muted: '#4b6b85', line: '#cbe0ef', radius: '10px', control: '7px'
             },
             styles: {
-                metal: '#c1fbff', edge: '#699fcf', face: '#f8fdff', light: '#35b0d0', shadow: '#29539b',
-                grain: tile('<path d="M0 36 19 0l8 21 16-8 21 23z" fill="#6bf6ff" opacity=".16"/><path d="M0 36 27 21 19 0zm27-15 37 15L54 0z" fill="#8c94fa" opacity=".13"/><path d="M27 21 43 13 54 0H19z" fill="white" opacity=".17"/>'),
-                cut: 'M10 0H100V24L90 32H0V8Z',
-                rim: 'inset 0 0 0 1px #c4fcff, inset 0 3px 3px #daffff99, inset 0 -3px #4daee5',
-                glyph: [0,60,120].map(angle => `<path transform="rotate(${angle} 16 16)" d="M16 2v28M12 5l4 4 4-4m-8 22 4-4 4 4"/>`).join('')
+                metal: '#b0f3ff', edge: '#4d82a8', face: '#f9fdff', light: '#2fa7cf', shadow: '#103e5c',
+                backdrop: '#0d243b',
+                grain: 'linear-gradient(135deg, rgba(191,246,255,.09) 0%, transparent 50%, rgba(18,110,150,.03) 100%)',
+                rim: 'inset 0 1px 0 rgba(224,252,255,.48), inset 0 0 0 1px rgba(176,243,255,.3)',
+                glyph: [0, 60, 120].map(angle => `<path transform="rotate(${angle} 16 16)" d="M16 4v24M12.8 6.8 16 10l3.2-3.2m-6.4 18.4L16 22l3.2 3.2"/>`).join('')
             }
         },
         {
             id: 'shadow', name: '暗影杀境', group: '影之刃零', subject: '魂 · 冷雨夜行',
             colors: {
-                nav: '#202329', end: '#101115', logo: '#17191e', menu: '#e7e4dc', active: '#691e20', marker: '#ffb8a9',
-                accent: '#ac2526', strong: '#7a1515', wash: '#ffebe5', canvas: '#d6d5d3', head: '#d6d6d5',
-                ink: '#241f21', muted: '#51474a', line: '#bbb3b0', radius: '1px', control: '1px'
+                nav: '#191b20', end: '#0d0e12', logo: '#14161a', menu: '#dedcd6', active: '#571b1d', marker: '#f7a899',
+                accent: '#a62425', strong: '#7d1718', wash: '#fbeceb', canvas: '#f2f3f5', head: '#e9ebee',
+                ink: '#1b1d22', muted: '#5a5e68', line: '#d7dbe2', radius: '5px', control: '4px'
             },
             styles: {
-                metal: '#f2614a', edge: '#474345', face: '#f8f7f5', light: '#d63e33', shadow: '#570d12',
-                grain: 'repeating-linear-gradient(123deg,transparent 0 14px,#ffffff24 15px,transparent 16px 21px,#0001 22px 23px,transparent 25px 41px)',
-                cut: 'M11 0H100L89 32H0Z',
-                rim: 'inset 0 1px #ffaf92, inset 0 -2px #4b0e0a, inset 0 4px #ff673638',
-                glyph: '<path d="M3 28 22 4l7-2L10 24zM9 17l8 8M6 27l-3 3M4 20 14 5M16 27l12-17"/>'
+                metal: '#e55c48', edge: '#434650', face: '#fafafa', light: '#cc392f', shadow: '#4a1012',
+                backdrop: '#0c0d11',
+                grain: 'linear-gradient(128deg, rgba(229,92,72,.06) 0%, transparent 42%, rgba(0,0,0,.03) 100%)',
+                rim: 'inset 0 1px 0 rgba(255,184,168,.32), inset 0 0 0 1px rgba(229,92,72,.26)',
+                glyph: '<path d="M5 26.5 23 5.5l4-1.5-15.5 19.5zM27 26.5 9 5.5 5 4l15.5 19.5zM7.5 24l-2.5 3M24.5 24l2.5 3"/>'
             }
         },
         {
             id: 'ink', name: '水墨江湖', group: '影之刃零', subject: '魂 · 竹隐远山',
             colors: {
-                nav: '#28302f', end: '#161d1e', logo: '#222925', menu: '#efecdf', active: '#6d3028', marker: '#ffe7c5',
-                accent: '#963829', strong: '#692016', wash: '#f6e6d7', canvas: '#e9e5d9', head: '#e7e4d7',
-                ink: '#242b28', muted: '#56564c', line: '#c9c3b1', radius: '2px 10px', control: '3px'
+                nav: '#eae4d7', end: '#e2dbcc', logo: '#e5ded0', menu: '#252c28', active: '#8f2f22', marker: '#fff7ed',
+                accent: '#943325', strong: '#702217', wash: '#f8ece8', canvas: '#f5f2eb', head: '#ece7dc',
+                ink: '#212724', muted: '#5e6158', line: '#d8d1c1', radius: '8px', control: '6px'
             },
             styles: {
-                metal: '#e8b792', edge: '#756e60', face: '#fffdf5', light: '#af4736', shadow: '#792519',
-                grain: 'repeating-linear-gradient(174deg,#ffebcc13 0 1px,transparent 2px 4px,#2417100a 5px 6px,transparent 7px 10px)',
-                cut: 'M3 2L30 0 68 1 100 0 96 7 100 5 97 22 99 30 76 32 46 30 0 32 4 23 0 25Z',
-                rim: 'inset 0 2px #ffcdad55, inset 0 -2px #471b18',
-                glyph: '<path d="M4 3l24 1-1 24H3zM10 8v13l4-4M8 12h6m4-5v17m0-14h5v10h-5m-3 3H9"/>'
+                metal: '#d9a679', edge: '#8c8372', face: '#fcfaf5', light: '#b34635', shadow: '#541912',
+                backdrop: '#eae4d7', badge: '#1f2624', 'logo-ink': '#212724', 'logo-tag': '#943325', 'logo-tag-ink': '#fff7ed',
+                grain: 'linear-gradient(180deg, rgba(255,252,245,.18) 0%, transparent 60%, rgba(40,48,44,.03) 100%)',
+                rim: 'inset 0 1px 0 rgba(255,244,230,.38), inset 0 0 0 1px rgba(217,166,121,.28)',
+                glyph: '<rect x="5.5" y="5.5" width="21" height="21" rx="3"/><path d="M10.5 10h10.5v7c0 3.6-2.3 6-6 7M14.5 10v5.5c0 3.8-1.8 6.2-5 7.8M11 15.2l4 2.3m4.2 1.5 2.6 3.5"/>'
             }
         }
     ];
 
-    // Use CSS cropping so the same official characters can appear at three
-    // very different aspect ratios without altering the source artwork.
+    // Art-directed framing: [cardFocus, cardZoom, sidebarCrop, headerVista, sidebarHeight]
     const portraits = {
-        frost:    ['50%  5%', 'cover', '50%', 'calc(50% - 54px) 38%'],
-        alliance: ['50%  6%', 'cover', '50%', 'calc(50% - 54px) 40%'],
-        horde:    ['50%  6%', 'cover', '50%', 'calc(50% - 54px) 49%'],
-        magic:    ['82% 95%', 'auto 160%', '70%', '50% 42%'],
-        princess: ['50% 35%', 'cover', '50%', 'calc(50% + 68px) 29%'],
-        frozen:   ['28% 40%', 'cover', '13%', 'calc(50% + 26px) 32%'],
-        shadow:   ['60% 28%', 'cover', '60%', 'calc(50% - 50px) 34%'],
-        ink:      ['62%  0%', 'auto 145%', '60%', 'calc(50% + 32px) 36%']
+        frost:    ['50% 10%', '74% auto',   '50%',              'right 0 top 18% / 340px auto',    'min(42%, 245px)'],
+        alliance: ['50% 10%', '74% auto',   '50%',              'right 0 top 10% / 360px auto',    'min(42%, 245px)'],
+        horde:    ['50% 10%', '74% auto',   '50%',              'right 0 top 14% / 340px auto',    'min(42%, 245px)'],
+        magic:    ['65% 88%', '132% auto',  '66%',              'right 12px top 24% / 340px auto', 'min(40%, 230px)'],
+        princess: ['48% 34%', 'auto 134%',  '50%',              'right -8px top 42% / 440px auto', 'min(42%, 245px)'],
+        frozen:   ['22% 24%', '112% auto',  '12%',              'right -8px top 24% / 540px auto', 'min(44%, 245px)'],
+        shadow:   ['58% 22%', 'cover',      '58%',              'right 0 top 26% / 340px auto',    'min(42%, 245px)'],
+        ink:      ['66% 12%', '96% auto',   'calc(50% + 14px)', 'right 0 top 28% / 340px auto',    'min(40%, 235px)']
     };
 
-    function tile(mark) {
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="36">${mark}</svg>`;
-        return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
-    }
+    // Per-skin vertical/edge scrims seamlessly blend each portrait into the rail
+    // and mask source-image borders or studio watermarks at every viewport height.
+    const scrims = {
+        frost: 'linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height)), rgba(7,13,22,.46) calc(100% - var(--apic-height) * .74), rgba(7,13,22,.14) calc(100% - var(--apic-height) * .25), rgba(7,13,22,.74) 100%)',
+        alliance: 'linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height)), rgba(9,14,28,.46) calc(100% - var(--apic-height) * .74), rgba(9,14,28,.14) calc(100% - var(--apic-height) * .25), rgba(9,14,28,.74) 100%)',
+        horde: 'linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height)), rgba(15,8,7,.48) calc(100% - var(--apic-height) * .74), rgba(15,8,7,.14) calc(100% - var(--apic-height) * .25), rgba(15,8,7,.74) 100%)',
+        magic: 'linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height) * .60), rgba(17,15,43,.32) calc(100% - var(--apic-height) * .45), rgba(17,15,43,.08) calc(100% - var(--apic-height) * .14), rgba(17,15,43,.48) 100%)',
+        princess: 'linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height) * .82), rgba(36,17,32,.40) calc(100% - var(--apic-height) * .68), rgba(36,17,32,.14) calc(100% - var(--apic-height) * .24), var(--apic-backdrop) calc(100% - var(--apic-height) * .155), var(--apic-backdrop) 100%)',
+        frozen: 'linear-gradient(90deg, transparent 58%, var(--apic-backdrop) 99%), linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height)), rgba(13,36,59,.48) calc(100% - var(--apic-height) * .76), rgba(13,36,59,.14) calc(100% - var(--apic-height) * .22), rgba(13,36,59,.70) 100%)',
+        shadow: 'linear-gradient(to bottom, color-mix(in srgb, var(--apic-nav) 55%, var(--apic-backdrop)) 0%, var(--apic-backdrop) 96px, var(--apic-backdrop) calc(100% - var(--apic-height)), rgba(12,13,17,.48) calc(100% - var(--apic-height) * .74), rgba(12,13,17,.14) calc(100% - var(--apic-height) * .22), rgba(12,13,17,.76) 100%)',
+        ink: 'radial-gradient(98px 42px at 0% calc(100% - var(--apic-height)), var(--apic-backdrop) 88%, transparent 100%), linear-gradient(to bottom, var(--apic-backdrop) 0%, var(--apic-backdrop) calc(100% - var(--apic-height)), rgba(234,228,215,.36) calc(100% - var(--apic-height) * .90), rgba(234,228,215,.34) calc(100% - var(--apic-height) * .14), var(--apic-backdrop) calc(100% - var(--apic-height) * .06), var(--apic-backdrop) 100%)'
+    };
 
     function emblem(mark, metal) {
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-            <defs><linearGradient id="m" x2="0" y2="1"><stop stop-color="white"/><stop offset=".6" stop-color="${metal}"/><stop offset="1" stop-color="${metal}"/></linearGradient></defs>
-            <g fill="none" stroke="url(#m)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">${mark}</g></svg>`;
+            <defs><linearGradient id="m" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset=".55" stop-color="${metal}"/><stop offset="1" stop-color="${metal}"/></linearGradient></defs>
+            <g fill="none" stroke="url(#m)" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round">${mark}</g></svg>`;
         return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
     }
 
-    // Four mirrored corner pieces form a flexible frame without changing the
-    // border width or placing any overlay over an input or a fixed table cell.
+    // Builds the expanded (156x38) and collapsed (34x38) navigation bar logos
+    // matching the exact live CMS logo-group geometry while theming every emblem.
+    function brandLogo(skin, glyph, open) {
+        const width = open ? 156 : 34;
+        const { id, colors, styles, assets } = skin;
+        const { metal, edge } = styles;
+        const { accent, strong } = colors;
+        const badgeTop = id === 'shadow' ? '#262932' : accent;
+        const badgeBot = id === 'shadow' ? '#101217' : strong;
+        const sealMark = '<path d="M10 9.5h11.5v7.5c0 4-2.5 6.5-6.5 7.5M14.5 9.5v6c0 4-2 6.8-5.5 8.5M10.5 15.5l4.5 2.5m4.5 1.5 3 4"/>';
+        let badge;
+        if (assets.relic) {
+            badge = `<polygon points="17,2.2 31.5,10.5 31.5,27.5 17,35.8 2.5,27.5 2.5,10.5" fill="none" stroke="url(#mg)" stroke-width="1.8"/><polygon points="17,4.3 29.6,11.5 29.6,26.5 17,33.7 4.4,26.5 4.4,11.5" fill="none" stroke="#ffffff" stroke-opacity=".28" stroke-width=".65"/>`;
+        } else if (id === 'ink') {
+            badge = `<rect x="2" y="4" width="30" height="30" rx="5.5" fill="url(#sg)"/><rect x="4.5" y="6.5" width="25" height="25" rx="3.2" fill="none" stroke="#fff7ed" stroke-opacity=".76" stroke-width="1.1"/><g transform="translate(1 3)" fill="none" stroke="#fff7ed" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${sealMark}</g>`;
+        } else if (id === 'shadow') {
+            badge = `<polygon points="9,3 25,3 32,10 32,28 25,35 9,35 2,28 2,10" fill="url(#bg)" stroke="#e55c48" stroke-width="1.45"/><polygon points="10.2,5.2 23.8,5.2 29.8,11.2 29.8,26.8 23.8,32.8 10.2,32.8 4.2,26.8 4.2,11.2" fill="none" stroke="#ffffff" stroke-opacity=".18" stroke-width=".7"/><g transform="translate(1 3)" fill="none" stroke="url(#mg)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${glyph}</g>`;
+        } else if (id === 'frozen') {
+            badge = `<polygon points="17,1.8 31.2,10 31.2,28 17,36.2 2.8,28 2.8,10" fill="url(#bg)" stroke="url(#mg)" stroke-width="1.5"/><polygon points="17,4 29,11.2 29,26.8 17,34 5,26.8 5,11.2" fill="none" stroke="#ffffff" stroke-opacity=".35" stroke-width=".7"/><g transform="translate(1 3)" fill="none" stroke="url(#mg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${glyph}</g>`;
+        } else {
+            badge = `<rect x="2" y="4" width="30" height="30" rx="9" fill="url(#bg)" stroke="url(#mg)" stroke-width="1.5"/><rect x="4.5" y="6.5" width="25" height="25" rx="6.8" fill="none" stroke="#ffffff" stroke-opacity=".28" stroke-width=".7"/><g transform="translate(1 3)" fill="none" stroke="url(#mg)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${glyph}</g>`;
+        }
+        const ruleColor = id === 'ink' ? accent : metal;
+        const wordTop = id === 'ink' ? '#1c2320' : '#ffffff';
+        const wordBot = id === 'ink' ? '#3a443f' : metal;
+        const word = open ? `<g transform="translate(44 10) skewX(-10)" fill="url(#wg)"><path d="${WORDMARK}"/></g><polygon points="44,29.5 46,27.8 48,29.5 46,31.2" fill="${ruleColor}"/><rect x="50.5" y="28.9" width="84" height="1.25" rx=".6" fill="url(#rg)"/>` : '';
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="38" viewBox="0 0 ${width} 38"><defs>
+            <linearGradient id="mg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset=".5" stop-color="${metal}"/><stop offset="1" stop-color="${id === 'shadow' ? '#b92b27' : edge}"/></linearGradient>
+            <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${badgeTop}"/><stop offset="1" stop-color="${badgeBot}"/></linearGradient>
+            <linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#a83929"/><stop offset="1" stop-color="#742015"/></linearGradient>
+            <linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${wordTop}"/><stop offset=".65" stop-color="${wordTop}"/><stop offset="1" stop-color="${wordBot}"/></linearGradient>
+            <linearGradient id="rg" x1="0" y1="0" x2="1" y2="0"><stop stop-color="${ruleColor}" stop-opacity=".82"/><stop offset="1" stop-color="${ruleColor}" stop-opacity="0"/></linearGradient>
+            </defs>${badge}${word}</svg>`;
+        return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
+    }
+
+    // Whisper-subtle hairline corner filigree reserved for modal headers so data
+    // tables and cards stay crisp, calm and architectural.
     const ornaments = {
-        frost: '<path d="M0 30V0h68L39 5l-16-2-10 8L8 24l-3-8z"/><path fill="#70e6ff" d="M2 2l10 1-8 9zm12 6l9-4 7 2-9 1z"/>',
-        alliance: '<path d="M1 32V1h67L55 4H23L13 9 8 17l-4-3z"/><path fill="#174992" d="M3 3h11l-3 7-6 4z"/><circle cx="19" cy="5" r="2"/>',
-        horde: '<path d="M0 32V0h66L45 5H17l-7 7-4 8z"/><path d="M2 3h10L9 11 3 12z"/><circle cx="6" cy="7" r="2" fill="#412010"/><path d="M22 1l-3 8 7-8"/>',
-        magic: '<path d="M2 30Q1 2 54 2Q12 5 2 30M12 3l2 5 5 2-5 1-2 6-1-5-6-2 6-2zm18-2 2 3 3 1-3 1-2 3-1-3-3-1 3-1z"/>',
-        princess: '<path d="M3 30Q2 5 23 3T63 3Q10 4 3 30M10 8Q18-3 24 7Q15 13 10 8M9 10Q-2 12 7 23Q12 19 9 10"/><circle cx="12" cy="9" r="3.6" fill="#dc83a2"/>',
-        frozen: '<path d="M0 30V0h65L28 4 8 14z"/><path d="M2 2l12 2L4 13zM9 4l-4 5m3 4L29 2" fill="#acfcff"/>',
-        shadow: '<path fill="#1c2025" d="M0 26V0h65L16 4z"/><path fill="#db3b2a" d="M1 19 9 1h5zM22 5 53 2 17 7z"/>',
-        ink: '<path fill="#4b5044" d="M1 29Q7 9 49 0Q13 6 1 29M8 15Q6 11 2 6Q11 9 8 15M20 8Q25 5 44 10Q25 9 20 8M14 10Q20 13 26 12Q23 7 14 10"/>'
+        frost: '<path d="M1 21V3l2-2h18M4 11V4h7M4 4l4 4"/>',
+        alliance: '<path d="M1 21V1h20M4 15V4h11"/><circle cx="5.5" cy="5.5" r="1.2"/>',
+        horde: '<path d="M1 21V1h20M1 6h5V1"/><circle cx="3.5" cy="3.5" r="1"/>',
+        magic: '<path d="M1 21Q1 1 21 1"/><path d="M7 4.5l1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z"/>',
+        princess: '<path d="M1.5 21C1.5 6 6 1.5 21 1.5M5 9.5C5 5.5 5.5 5 9.5 5"/>',
+        frozen: '<path d="M1 21V4.5L4.5 1H21M3.5 12l8.5-8.5"/>',
+        shadow: '<path d="M1 21V1h20M1 9 9 1"/>',
+        ink: '<path d="M1.5 20V2.5h17.5M5 9.5V5h4.5"/>'
     };
+
     function frame(skin) {
-        const { metal, edge } = skin.styles;
+        const { edge } = skin.styles;
         const corners = [
-            ['left top', ''], ['right top', 'translate(68 0) scale(-1 1)'],
-            ['left bottom', 'translate(0 32) scale(1 -1)'], ['right bottom', 'translate(68 32) scale(-1 -1)']
+            ['left 8px top 8px', ''],
+            ['right 8px top 8px', 'translate(24 0) scale(-1 1)']
         ];
         return corners.map(([position, transform]) => {
-            const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 32"><defs>
-                <linearGradient id="g" x2=".35" y2="1"><stop stop-color="${metal}"/><stop offset=".16" stop-color="${edge}"/>
-                <stop offset=".36" stop-color="${metal}"/><stop offset=".57" stop-color="white"/><stop offset="1" stop-color="${edge}"/></linearGradient>
-                </defs><g stroke="${edge}" stroke-width=".65" fill="url(#g)" transform="${transform}">${ornaments[skin.id]}</g></svg>`;
-            return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${position}/60px 28px no-repeat`;
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="${edge}" stroke-opacity=".32" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="${transform}">${ornaments[skin.id]}</g></svg>`;
+            return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${position}/18px 18px no-repeat`;
         }).join(',');
     }
 
-
     for (const skin of skins) {
         const { id, styles } = skin;
-        const [focus, zoom, crop, vista] = portraits[id];
-        const { glyph, cut, ...material } = styles;
-        // A mask shapes the button paint while retaining its entire hit target.
-        const mask = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 32" preserveAspectRatio="none"><path d="${cut}"/></svg>`;
+        const [focus, zoom, crop, vista, height] = portraits[id];
+        const { glyph, ...material } = styles;
         skin.assets = { portrait: id, scene: id + '-scene' };
         if (skin.group === '魔兽争霸') skin.assets.relic = id + '-relic';
         skin.styles = {
-            cut: cut ? 'url("data:image/svg+xml,' + encodeURIComponent(mask) + '")' : 'none',
-            relic: 'var(--apic-crest)', backdrop: skin.group === '魔兽争霸' ? '#09070f' : skin.colors.end,
-            height: skin.group === '迪士尼' ? 'min(53%, 306px)' : '53%',
-            ...material, focus, zoom, crop, vista,
-            crest: emblem(glyph, styles.metal), frame: frame(skin)
+            relic: 'var(--apic-crest)',
+            ...material,
+            focus, zoom, crop, vista, height,
+            scrim: scrims[id],
+            crest: emblem(glyph, styles.metal),
+            'crest-size': skin.assets.relic ? '105%' : '68%',
+            'brand-all': brandLogo(skin, glyph, true),
+            'brand-icon': brandLogo(skin, glyph, false),
+            'brand-bg': skin.assets.relic ? 'var(--apic-relic) -5px -6px / 44px 50px no-repeat' : 'none',
+            frame: frame(skin)
         };
         for (const [slot, file] of Object.entries(skin.assets)) {
             skin.styles[slot] = `url("${images?.[file] || './src/themes/' + file + '.webp'}")`;
@@ -603,130 +716,256 @@ function createCmsSkins(images) {
 function createThemeGallery(themes, root, icon, local, onApply) {
     'use strict';
 
-    // A scaled-down CMS workspace, using the same palette as the real page.
+    // A scaled-down CMS workspace using the exact palette tokens of each theme.
     function themePreview({ id }) {
-        return `<svg class="preview" viewBox="0 0 216 116" aria-hidden="true">
+        return `<svg class="preview" viewBox="0 0 216 124" aria-hidden="true">
             <defs>
-                <linearGradient id="nav-${id}" x2="0" y2="1">
+                <linearGradient id="nav-${id}" x1="0" y1="0" x2="0" y2="1">
                     <stop stop-color="var(--apic-nav)"/><stop offset="1" stop-color="var(--apic-end)"/>
                 </linearGradient>
             </defs>
-            <rect width="216" height="116" fill="var(--apic-canvas)"/>
-            <rect width="48" height="116" fill="url(#nav-${id})"/>
-            <rect width="48" height="18" fill="var(--apic-logo)"/>
-            <path fill="white" d="m7 10 4-6 4 6-4 3z"/><rect x="18" y="7" width="21" height="4" rx="2" fill="white" opacity=".86"/>
-            <rect y="35" width="48" height="14" fill="var(--apic-active)"/>
-            <rect y="35" width="2" height="14" fill="var(--apic-marker)"/>
-            ${[20, 25, 14, 21, 17, 24].map((width, i) => `
-                <g transform="translate(8 ${26 + 14 * i})" fill="var(--apic-${i === 1 ? 'marker' : 'menu'})" opacity="${i === 1 ? 1 : .72}">
+            <rect width="216" height="124" fill="var(--apic-canvas)"/>
+            <rect width="50" height="124" fill="url(#nav-${id})"/>
+            <rect width="50" height="20" fill="var(--apic-logo)"/>
+            <path fill="var(--apic-accent)" d="m8 11 4-5.5 4 5.5-4 2.8z"/><rect x="19" y="8" width="22" height="4" rx="2" fill="var(--apic-logo-ink, #ffffff)" opacity=".86"/>
+            <rect y="37" width="50" height="15" fill="var(--apic-active)"/>
+            <rect y="37" width="2.5" height="15" fill="var(--apic-marker)"/>
+            ${[21, 26, 16, 22, 18].map((width, i) => `
+                <g transform="translate(8 ${28 + 15 * i})" fill="var(--apic-${i === 1 ? 'marker' : 'menu'})" opacity="${i === 1 ? 1 : .7}">
                     <rect width="4" height="4" rx="1"/><rect x="8" y=".5" width="${width}" height="3" rx="1.5"/>
                 </g>`).join('')}
-            <rect x="48" width="168" height="18" fill="white"/>
-            <g fill="var(--apic-muted)" opacity=".5">
-                <rect x="57" y="7" width="6" height="4" rx="1"/><rect x="68" y="7" width="24" height="4" rx="2"/>
-                <circle cx="191" cy="9" r="2"/>
+            <rect x="50" width="166" height="20" fill="#ffffff"/>
+            <rect x="50" y="19.5" width="166" height=".7" fill="var(--apic-line)"/>
+            <g fill="var(--apic-muted)" opacity=".46">
+                <rect x="59" y="8" width="7" height="4" rx="1"/><rect x="70" y="8" width="26" height="4" rx="2"/>
             </g>
-            <circle cx="203" cy="9" r="4.5" fill="var(--apic-accent)"/>
-            <rect x="56" y="25" width="152" height="25" rx="3" fill="white"/>
-            <g fill="none" stroke="var(--apic-line)">
-                <rect x="63" y="32.5" width="42" height="10" rx="2"/><rect x="110" y="32.5" width="34" height="10" rx="2"/>
+            <circle cx="202" cy="10" r="4.5" fill="var(--apic-wash)"/><circle cx="202" cy="10" r="2" fill="var(--apic-accent)"/>
+            <rect x="58" y="27" width="150" height="26" rx="4" fill="#ffffff" stroke="var(--apic-line)" stroke-width=".8"/>
+            <g fill="#ffffff" stroke="var(--apic-line)" stroke-width=".8">
+                <rect x="65" y="35" width="44" height="10" rx="2.5"/><rect x="114" y="35" width="34" height="10" rx="2.5"/>
             </g>
-            <rect x="172" y="32" width="29" height="11" rx="4" fill="var(--apic-accent)"/>
-            <rect x="56" y="56" width="152" height="53" rx="3" fill="white"/>
-            <rect x="61" y="61" width="142" height="9" rx="1" fill="var(--apic-head)"/>
-            ${[31, 46, 38].map((width, i) => `
-                <g transform="translate(64 ${76 + i * 12})">
-                    <circle cx="2" cy="1.5" r="2.5" fill="var(--apic-accent)" opacity=".8"/>
-                    <g fill="var(--apic-muted)" opacity=".35">
-                        <rect x="8" width="${width}" height="3" rx="1.5"/><rect x="65" width="18" height="3" rx="1.5"/>
-                        <rect x="93" width="16" height="3" rx="1.5"/>
+            <rect x="171" y="34.5" width="30" height="11" rx="3" fill="var(--apic-accent)"/>
+            <rect x="58" y="59" width="150" height="57" rx="4" fill="#ffffff" stroke="var(--apic-line)" stroke-width=".8"/>
+            <rect x="63" y="64" width="140" height="10" rx="2" fill="var(--apic-head)"/>
+            ${[34, 48, 40].map((width, i) => `
+                <g transform="translate(66 ${81 + i * 12})">
+                    <circle cx="2.5" cy="1.5" r="2.2" fill="var(--apic-accent)" opacity=".82"/>
+                    <g fill="var(--apic-muted)" opacity=".34">
+                        <rect x="9" width="${width}" height="3" rx="1.5"/><rect x="67" width="18" height="3" rx="1.5"/>
+                        <rect x="95" width="15" height="3" rx="1.5"/>
                     </g>
-                    <rect x="120" y="-2" width="16" height="7" rx="3.5" fill="var(--apic-${i === 1 ? 'line' : 'accent'})"/>
-                    <circle cx="${i === 1 ? 124 : 132}" cy="1.5" r="2.3" fill="white"/>
+                    <rect x="119" y="-2" width="16" height="7" rx="3.5" fill="var(--apic-${i === 1 ? 'line' : 'accent'})"/>
+                    <circle cx="${i === 1 ? 123 : 131}" cy="1.5" r="2.3" fill="#ffffff"/>
                 </g>`).join('')}
         </svg>`;
     }
 
-    const groupIcons = [
-        '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
-        '<path d="M12 2 3 6v6q1 6 9 10 8-4 9-10V6zM12 6v12M8 10h8"/>',
-        '<path d="M3 21V9l3-4 3 4v4h6V9l3-4 3 4v12zm7-8V6l2-4 2 4v7m-4 8v-3a2 2 0 0 1 4 0v3"/>',
-        '<path d="m3 21 6-6m-4-3 7 7m-5-5L17 3l5-1-1 5-11 10M5 8l4-5M15 19l6-5"/>'
+    const groupMeta = [
+        { sub: '纯净现代工作台', icon: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>' },
+        { sub: '阵营典藏与重甲', icon: '<path d="M12 2 3 6v6q1 6 9 10 8-4 9-10V6zM12 6v12M8 10h8"/>' },
+        { sub: '星夜城堡与童话', icon: '<path d="M3 21V9l3-4 3 4v4h6V9l3-4 3 4v12zm7-8V6l2-4 2 4v7m-4 8v-3a2 2 0 0 1 4 0v3"/>' },
+        { sub: '冷雨刀锋与水墨', icon: '<path d="m3 21 6-6m-4-3 7 7m-5-5L17 3l5-1-1 5-11 10M5 8l4-5M15 19l6-5"/>' }
     ];
     const find = id => themes.choices.find(theme => theme.id === id);
     const gallery = root.getElementById('gallery');
     const controls = `
-        #gallery { margin-bottom: 34px; }
+        #gallery { margin-bottom: 36px; }
         :where(#gallery) button, :where(#gallery) input, :where(#gallery) select { font: inherit; color: inherit; }
         :where(#gallery) button { cursor: pointer; border: none; background: transparent; }
-        #gallery button:disabled { cursor: default; opacity: .55; }
+        #gallery button:disabled { cursor: default; opacity: .48; }
         #gallery button:focus-visible { outline: 2px solid var(--apic-accent); outline-offset: 2px; }
         #gallery [hidden] { display: none !important; }
-        .collection { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin-bottom: 16px; }
-        #gallery .series { position: relative; display: flex; align-items: center; gap: 10px; height: 64px; background: var(--apic-nav); color: white; border-radius: 10px; padding: 0 18px; font-size: 16px; font-weight: 600; text-shadow: 0 1px 2px #0004; }
-        .series svg { width: 22px; height: 22px; }
-        #gallery .series[data-group="基础主题"] { background: linear-gradient(117deg,#384881,#7972c6); }
-        .series[data-group="基础主题"]::after { content:""; width: 40px; height: 34px; position: absolute; right: 20px; transform: rotate(13deg); border-radius: 4px; background: #d2eee3; border: 2px solid #fffc; box-shadow: -7px 2px #6687ce,-14px 4px #e69d77; opacity: .8; }
-        #gallery .series:not(:first-child) {
-            background: linear-gradient(96deg,var(--apic-nav) 25%,transparent 78%),var(--apic-scene) right 40%/cover;
+
+        /* Series collection selector */
+        .collection { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+        #gallery .series {
+            position: relative; display: flex; align-items: center; gap: 12px; height: 70px;
+            background: var(--apic-nav); color: #ffffff; border-radius: 12px; padding: 0 16px;
+            text-align: left; overflow: hidden;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 2px 6px rgba(15, 23, 42, .08);
+            transition: transform .16s ease, box-shadow .16s ease, filter .16s ease;
         }
-        #gallery .series[data-group="魔兽争霸"] { background-position: center, right 52%; }
-        #gallery .series[data-group="影之刃零"] { background-position: center, right 55%; }
-        #gallery .series[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--apic-canvas),0 0 0 4px var(--apic-strong); }
-        #gallery .series:hover { filter: brightness(1.12); }
+        .series-badge {
+            display: grid; place-items: center; width: 36px; height: 36px; flex: none;
+            border-radius: 10px; background: rgba(255, 255, 255, .14);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .24);
+            backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+        }
+        .series svg { width: 19px; height: 19px; }
+        .series-text { display: grid; gap: 2px; min-width: 0; }
+        .series-title { font-size: 15px; font-weight: 600; line-height: 1.25; text-shadow: 0 1px 2px rgba(0, 0, 0, .35); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .series-sub { font-size: 11.5px; color: rgba(255, 255, 255, .74); font-weight: 400; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #gallery .series[data-group="基础主题"] {
+            background:
+                radial-gradient(130px 70px at 92% 18%, rgba(165, 180, 252, .32), transparent 70%),
+                linear-gradient(125deg, #1e293b 0%, #2e3b55 54%, #43499c 100%);
+        }
+        #gallery .series:not(:first-child) {
+            background:
+                linear-gradient(96deg, var(--apic-nav) 30%, color-mix(in srgb, var(--apic-nav) 72%, transparent) 68%, rgba(10, 14, 24, .22) 100%),
+                var(--apic-scene) right 38% / cover no-repeat;
+        }
+        #gallery .series[data-group="魔兽争霸"] { background-position: center, right 48%; }
+        #gallery .series[data-group="影之刃零"] { background-position: center, right 50%; }
+        #gallery .series:hover { filter: brightness(1.07); transform: translateY(-1px); }
+        #gallery .series[aria-pressed="true"] {
+            box-shadow: 0 0 0 2px var(--apic-canvas), 0 0 0 3.5px var(--apic-accent), 0 10px 22px -8px rgba(15, 23, 42, .32), inset 0 1px 0 rgba(255, 255, 255, .28);
+        }
+
+        /* Theme cards */
         .themes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 14px; }
         .theme { position: relative; cursor: pointer; min-width: 0; }
         .theme input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: pointer; }
-        .card { display: flex; position: relative; align-items: center; overflow: hidden; border: 1px solid var(--apic-line); border-radius: 10px; background: white; color: var(--apic-ink); transition: box-shadow .15s; }
-        .theme:hover .card { box-shadow: 0 3px 12px #181e3324; }
-        .theme input:checked + .card { border-color: var(--apic-accent); box-shadow: 0 0 0 1.5px var(--apic-accent); }
-        .preview { width: 100%; height: auto; }
-        .mini { width: 42%; max-width: 126px; border-right: 1px solid var(--apic-line); }
-        .caption { display: grid; gap: 4px; font-weight: 600; margin-left: 14px; }
-        .mark { display: grid; place-items: center; margin: 0 14px 0 auto; height: 18px; width: 18px; border: 1.5px solid #b4bcca; border-radius: 50%; color: transparent; }
-        .mark svg { width: 13px; height: 13px; stroke-width: 3; }
-        .theme input:checked + .card .mark { background: var(--apic-accent); border-color: transparent; color: white; }
-        .cover { height: 115px; background: var(--apic-backdrop); color: white; }
-        .portrait { position: absolute; inset: 0 40% 0 0; background: var(--apic-portrait) var(--apic-focus) / var(--apic-zoom) no-repeat; mask-image: linear-gradient(90deg,black 48%,transparent 81%); }
-        .cover .caption { position: relative; margin-left: 46%; font-size: 17px; text-shadow: 0 1px 3px #0008; }
-        .caption small { font-size: 12px; font-weight: 400; color: var(--apic-menu); }
-        .cover .mark { position: absolute; right: 10px; top: 10px; margin: 0; background: #0002; border-color: #ffffff80; }
-        .theme input:checked + .cover .mark { color: var(--apic-nav); background: var(--apic-marker); }
-        .cover .portrait.preview-ink { background-color: #ebe5d8; background-blend-mode: multiply; }
-        .cover .portrait.preview-magic { background-size: 150% auto; background-position: 98% bottom; }
-        .cover .portrait.preview-frost, .cover .portrait.preview-horde, .cover .portrait.preview-alliance { background-size: 78% auto; background-position: 15% 16%; }
-        .cover .portrait.preview-shadow { background-size: cover; }
-        .cover .portrait.preview-princess { background-size: auto 128%; }
-        .showcase { margin: 20px 0 0; border-radius: 14px; border: 1px solid var(--apic-line); box-shadow: 0 4px 14px #21294708; overflow: hidden; background: white; }
-        .decision { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-top: 1px solid var(--apic-line); }
-        .decision b { font-size: 15px; }
-        .decision small { font-size: 12px; color: var(--apic-muted); }
-        #gallery .decision button { padding: 8px 20px; border-radius: 7px; }
-        #gallery .decision .cancel { margin-left: auto; border: 1px solid var(--apic-line); }
-        #gallery .decision .apply { background: var(--apic-accent); color: white; font-weight: 600; }
-        #gallery .decision button:not(:disabled):hover { box-shadow: 0 2px 9px #1112; filter: brightness(.94); }
-        @media(max-width:900px) {
-            .collection,.themes { gap: 10px; }
-            .series[data-group="基础主题"]::after { display:none; }
-            .cover .caption { font-size: 15px; margin-left: 44%; }
-            .caption small { display: none; }
-            .mark { margin-right: 7px; }
-            .caption { margin-left: 7px; }
+        .card {
+            display: flex; position: relative; align-items: center; overflow: hidden;
+            border: 1px solid var(--apic-line); border-radius: 12px; background: #ffffff; color: var(--apic-ink);
+            box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+            transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
         }
-        @media(max-width:740px) {
-            .collection { grid-template-columns: repeat(2,minmax(0,1fr)); }
-            #gallery .series { height: 46px; font-size: 14px; gap: 6px; padding: 0 10px; }
-            .themes.basic { grid-auto-flow: row; grid-template-columns: repeat(2,minmax(0,1fr)); }
-            .card { min-height: 42px; }
-            .cover { height: 105px; align-items: flex-end; justify-content: center; }
-            .cover .portrait { inset: 0; mask-image: linear-gradient(black 52%,transparent 93%); }
-            .cover .caption { margin: 0 0 6px; font-size: 13px; }
-            .cover .mark { right: 5px; top: 5px; }
-            .cover .portrait.preview-frost, .cover .portrait.preview-horde, .cover .portrait.preview-alliance { background-size: cover; background-position: center 22%; }
-            .decision { padding: 12px; gap: 8px; flex-wrap: wrap; }
-            .decision b { font-size: 13px; }
-            .decision small { width: 100%; order: -1; }
-            #gallery .decision button { padding: 6px 9px; font-size: 13px; }
+        .theme:hover .card { transform: translateY(-1px); box-shadow: 0 8px 20px -6px rgba(15, 23, 42, .12); }
+        .theme input:checked + .card {
+            border-color: var(--apic-accent);
+            box-shadow: 0 0 0 1.5px var(--apic-accent), 0 10px 24px -8px color-mix(in srgb, var(--apic-accent) 32%, rgba(15, 23, 42, .16));
+        }
+        .preview { width: 100%; height: auto; display: block; }
+        .mini { width: 45%; max-width: 132px; border-right: 1px solid var(--apic-line); flex: none; }
+        .caption { display: grid; gap: 5px; font-weight: 600; margin-left: 14px; min-width: 0; }
+        .swatches { display: flex; align-items: center; gap: 5px; margin-top: 2px; }
+        .swatches i { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14), 0 0 0 1px rgba(255, 255, 255, .28); }
+        .mark {
+            display: grid; place-items: center; margin: 0 14px 0 auto; height: 20px; width: 20px; flex: none;
+            border: 1.5px solid #c4cbd8; border-radius: 50%; color: transparent; transition: background-color .15s ease, border-color .15s ease;
+        }
+        .mark svg { width: 12px; height: 12px; stroke-width: 3; }
+        .theme input:checked + .card .mark { background: var(--apic-accent); border-color: transparent; color: #ffffff; }
+
+        /* Collector's illustrated cover cards */
+        .cover {
+            height: 118px; color: #ffffff; border-color: rgba(15, 23, 42, .14);
+            background:
+                linear-gradient(96deg, var(--apic-backdrop) 34%, color-mix(in srgb, var(--apic-nav) 88%, transparent) 66%, color-mix(in srgb, var(--apic-end) 76%, transparent) 100%),
+                var(--apic-scene) right 34% / 68% auto no-repeat var(--apic-backdrop);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 4px 14px -4px rgba(15, 23, 42, .18);
+        }
+        .portrait {
+            position: absolute; inset: 0 42% 0 0;
+            background: var(--apic-portrait) var(--apic-focus) / var(--apic-zoom) no-repeat;
+            mask-image: linear-gradient(90deg, #000000 50%, transparent 88%);
+            -webkit-mask-image: linear-gradient(90deg, #000000 50%, transparent 88%);
+        }
+        .cover .caption { position: relative; margin-left: 44%; padding-right: 34px; font-size: 16px; letter-spacing: .2px; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); }
+        .caption small { font-size: 12px; font-weight: 400; color: var(--apic-menu); opacity: .88; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .cover .mark { position: absolute; right: 12px; top: 12px; margin: 0; background: rgba(0, 0, 0, .24); border-color: rgba(255, 255, 255, .45); }
+        .theme input:checked + .cover .mark { color: var(--apic-logo); background: var(--apic-marker); border-color: transparent; }
+
+        /* Per-skin cover art framing */
+        .cover .portrait.preview-frost,
+        .cover .portrait.preview-alliance,
+        .cover .portrait.preview-horde { background-size: 80% auto; background-position: 18% 12%; }
+        .cover .portrait.preview-magic { background-size: 156% auto; background-position: 82% 92%; }
+        .cover .portrait.preview-princess { background-size: auto 144%; background-position: 50% 48%; }
+        .cover .portrait.preview-frozen { background-size: 114% auto; background-position: 16% 18%; }
+        .cover .portrait.preview-shadow { background-size: cover; background-position: 56% 18%; }
+        .cover.preview-ink {
+            color: #1f2624; border-color: #cfc7b6;
+            background:
+                linear-gradient(96deg, #ece6da 36%, rgba(236, 230, 218, .88) 66%, rgba(223, 216, 199, .74) 100%),
+                var(--apic-scene) right 30% / 68% auto no-repeat #e5decE;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .75), 0 3px 12px -4px rgba(33, 39, 36, .12);
+        }
+        .cover.preview-ink .caption { text-shadow: 0 1px 0 rgba(255, 255, 255, .65); }
+        .cover.preview-ink .caption small { color: #565b53; }
+        .cover.preview-ink .mark { background: rgba(31, 38, 36, .06); border-color: rgba(31, 38, 36, .32); }
+        .theme input:checked + .cover.preview-ink .mark { background: var(--apic-accent); color: #ffffff; }
+        .cover .portrait.preview-ink {
+            inset: 0 50% 0 0;
+            background:
+                radial-gradient(125px 68px at 0% 0%, #ece6da 76%, transparent 100%),
+                var(--apic-portrait) 78% 10% / 112% auto no-repeat #ece6da;
+            background-blend-mode: normal, multiply;
+            mask-image: linear-gradient(90deg, #000000 44%, transparent 84%);
+            -webkit-mask-image: linear-gradient(90deg, #000000 44%, transparent 84%);
+        }
+
+        /* Studio preview window */
+        .showcase {
+            margin: 20px 0 0; border-radius: 16px; border: 1px solid var(--apic-line);
+            box-shadow: 0 1px 3px rgba(15, 23, 42, .04), 0 14px 36px -10px rgba(15, 23, 42, .09);
+            overflow: hidden; background: #ffffff;
+        }
+        .window-bar {
+            display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 16px;
+            background: linear-gradient(180deg, #fafbfd 0%, #f2f4f8 100%);
+            border-bottom: 1px solid var(--apic-line); color: var(--apic-muted); font-size: 12px;
+        }
+        .window-dot { width: 9px; height: 9px; border-radius: 50%; background: #d5dce6; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .08); }
+        .window-dot:nth-child(1) { background: #f28b82; }
+        .window-dot:nth-child(2) { background: #fbbc04; }
+        .window-dot:nth-child(3) { background: #81c995; }
+        .window-label { margin-left: 8px; font-weight: 500; letter-spacing: .1px; }
+        .window-tip { margin-left: auto; opacity: .78; }
+
+        .decision {
+            display: flex; align-items: center; gap: 12px; padding: 14px 20px;
+            border-top: 1px solid var(--apic-line);
+            background: linear-gradient(180deg, #ffffff 0%, color-mix(in srgb, var(--apic-canvas) 35%, #ffffff) 100%);
+        }
+        .decision b { font-size: 15px; font-weight: 600; color: var(--apic-ink); }
+        .decision small {
+            display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+            font-size: 12px; font-weight: 500; background: var(--apic-head); color: var(--apic-muted);
+        }
+        .decision small::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+        .decision small[data-preview="true"] { background: var(--apic-wash); color: var(--apic-accent); }
+        #gallery .decision button {
+            padding: 8px 18px; border-radius: 8px; font-size: 13.5px; font-weight: 500;
+            transition: filter .15s ease, box-shadow .15s ease, background-color .15s ease;
+        }
+        #gallery .decision .cancel { margin-left: auto; border: 1px solid var(--apic-line); background: #ffffff; color: var(--apic-ink); }
+        #gallery .decision .apply {
+            background: var(--apic-accent); color: #ffffff; font-weight: 600;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .24), 0 2px 6px -1px color-mix(in srgb, var(--apic-accent) 38%, transparent);
+        }
+        #gallery .decision .apply:disabled { box-shadow: none; background: color-mix(in srgb, var(--apic-muted) 26%, var(--apic-line)); color: var(--apic-muted); opacity: .72; }
+        #gallery .decision button:not(:disabled):hover { box-shadow: 0 3px 10px rgba(15, 23, 42, .12); filter: brightness(1.04); }
+        #gallery .decision .cancel:not(:disabled):hover { background: var(--apic-canvas); filter: none; }
+
+        @media(max-width: 960px) {
+            .collection, .themes { gap: 10px; }
+            .series-sub, .window-tip { display: none; }
+            .cover .caption { font-size: 15px; margin-left: 43%; }
+            .caption small { display: none; }
+            .mark { margin-right: 10px; }
+            .caption { margin-left: 10px; }
+        }
+        @media(max-width: 740px) {
+            .collection { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            #gallery .series { height: 50px; gap: 8px; padding: 0 12px; border-radius: 10px; }
+            .series-badge { width: 28px; height: 28px; border-radius: 7px; }
+            .series svg { width: 16px; height: 16px; }
+            .series-title { font-size: 14px; }
+            .themes.basic { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .card { min-height: 48px; }
+            .swatches { display: none; }
+            .cover { height: 108px; align-items: flex-end; justify-content: center; }
+            .cover .portrait { inset: 0; mask-image: linear-gradient(#000000 50%, transparent 94%); -webkit-mask-image: linear-gradient(#000000 50%, transparent 94%); }
+            .cover .caption { margin: 0 0 8px; padding: 0 6px; font-size: 13px; text-align: center; }
+            .cover .mark { right: 6px; top: 6px; width: 18px; height: 18px; }
+            .cover .portrait.preview-frost, .cover .portrait.preview-horde, .cover .portrait.preview-alliance { background-size: cover; background-position: center 18%; }
+            .cover .portrait.preview-ink {
+                inset: 0;
+                background:
+                    radial-gradient(88px 46px at 0% 0%, #ece6da 82%, transparent 100%),
+                    var(--apic-portrait) 68% 6% / 104% auto no-repeat #ece6da;
+                background-blend-mode: normal, multiply;
+                mask-image: linear-gradient(#000000 54%, transparent 94%);
+                -webkit-mask-image: linear-gradient(#000000 54%, transparent 94%);
+            }
+            .decision { padding: 12px 14px; gap: 10px 8px; flex-wrap: wrap; }
+            .decision b { font-size: 13.5px; }
+            .decision small { margin-right: auto; }
+            #gallery .decision .cancel { margin-left: 0; }
+            #gallery .decision button { flex: 1 1 calc(50% - 6px); padding: 7px 12px; font-size: 13px; text-align: center; }
         }
     `;
 
@@ -734,56 +973,67 @@ function createThemeGallery(themes, root, icon, local, onApply) {
     // root. Everything below uses local example rows, never live CMS services.
     const layout = `
         .sample { font-size: 13px; line-height: 1.5; color: var(--apic-ink); }
-        .sample .d2-layout-header-aside-group { display: grid; grid-template-columns: 19% minmax(0,1fr); grid-template-rows: 46px 1fr; }
-        .sample .d2-theme-header { grid-column: span 2; display: grid; grid-template-columns: 19% 1fr; }
-        .sample .logo-group,.sample .appic-header-right,.sample .el-menu-item { display: flex; align-items: center; gap: 10px; padding: 0 18px; }
-        .sample .logo-group { font-size: 16px; letter-spacing: 1px; }
-        .sample .appic-header-right { color: var(--apic-ink); }
+        .sample .d2-layout-header-aside-group { display: grid; grid-template-columns: 19.5% minmax(0, 1fr); grid-template-rows: 48px 1fr; }
+        .sample .d2-theme-header { grid-column: span 2; display: grid; grid-template-columns: 19.5% 1fr; }
+        .sample .logo-group, .sample .appic-header-right, .sample .el-menu-item { display: flex; align-items: center; gap: 10px; padding: 0 18px; }
+        .sample .logo-group { justify-content: center; padding: 0 10px; overflow: hidden; }
+        .sample .logo-group img { display: block; flex: none; transform: scale(.88); transform-origin: center; }
+        .sample .appic-header-right { color: var(--apic-ink); font-size: 13px; }
         .sample svg { width: 17px; height: 17px; }
-        .sample .logo-group svg { width: 23px; height: 23px; }
-        .sample .avatar { width: 27px; height: 27px; border-radius: 50%; background: var(--apic-wash); display: grid; place-items:center; color: var(--apic-strong); margin-left: auto; }
-        .sample[data-art] .avatar { background: var(--apic-relic,var(--apic-crest)) center/80% no-repeat,var(--apic-nav); color: transparent; }
-        .sample .el-menu-item { height: 38px; }
-        .sample .appic-tags-view-container { display:flex; gap:6px; padding: 6px 14px; font-size: 12px; }
-        .sample .tags-view-item { padding: 4px 14px; }
-        .sample .d2-container-full__body { padding: 14px; }
-        .sample .appic-table-form-header { display:flex; align-items: center; gap:10px; padding: 16px; background: white; margin-bottom: 14px; }
-        .sample .appic-content { background: white; padding: 14px 16px 12px; }
-        :where(#gallery) .sample .el-input__inner { min-width: 0; width: 25%; padding: 0 10px; border: 1px solid var(--apic-line); border-radius: 4px; height: 32px; }
-        :where(#gallery) .sample .el-input__inner:focus { outline: 2px solid var(--apic-accent); }
-        :where(#gallery) .sample .el-button:not(.el-button--text) { border: 1px solid var(--apic-line); height: 32px; padding: 0 18px; border-radius: 4px; }
-        .sample table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
-        .sample th, .sample td { padding: 0 12px; height: 36px; border-bottom: 1px solid var(--apic-line); }
-        .sample .ok { color: #187253; background:#e3f6ec; }
-        .sample .off { color:#77531d; background:#fff1d6; }
-        .sample .ok,.sample .off { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 4px; }
-        .sample .el-pagination { color: var(--apic-muted); display:flex; justify-content: end; align-items:center; gap: 12px; margin-top: 10px; font-size: 12px; }
-        .sample .el-pager { list-style:none; margin:0; padding:0; }
-        .sample .el-pager li { padding: 3px 10px; border-radius: 3px; }
-        .sample dialog { border: none; padding: 0; width: min(380px,90vw); color: var(--apic-ink); }
-        .sample dialog::backdrop { background: #12182c73; }
-        .sample .el-dialog__header { padding: 14px 20px; font-size: 16px; font-weight: 600; }
-        .sample .el-dialog__footer { padding: 12px 18px; text-align: right; }
-        .sample .el-dialog__body { padding: 20px; }
-        @media(max-width:780px) {
-            .sample .optional, .sample .logo-group span { display: none; }
-            .sample .d2-layout-header-aside-group,.sample .d2-theme-header { grid-template-columns: 18% minmax(0,1fr); }
-            .sample .logo-group, .sample .el-menu-item { justify-content: center; padding:0 5px; gap:4px; }
-            .sample .appic-table-form-header { flex-wrap:wrap; gap: 6px; padding:10px; }
-            .sample .appic-content,.sample .d2-container-full__body { padding: 9px; }
-            :where(#gallery) .sample .el-input__inner { flex:auto; }
-            :where(#gallery) .sample .el-button:not(.el-button--text) { padding:0 12px; }
-            .sample th,.sample td { padding: 0 4px; }
+        .sample .avatar {
+            width: 28px; height: 28px; border-radius: 50%; background: var(--apic-wash);
+            display: grid; place-items: center; color: var(--apic-strong); font-size: 12px; font-weight: 600;
+            margin-left: auto; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .08);
         }
-        @media(max-width:540px) {
-            .sample .d2-layout-header-aside-group,.sample .d2-theme-header { grid-template-columns: 38px minmax(0,1fr); }
-            .sample .el-menu-item span,.sample .status,.sample .appic-header-right .avatar { display:none; }
+        .sample[data-art] .avatar {
+            background: var(--apic-relic, var(--apic-crest)) center / var(--apic-crest-size, 68%) no-repeat, var(--apic-badge, var(--apic-logo));
+            color: transparent; box-shadow: var(--apic-rim);
+        }
+        .sample .el-menu-item { height: 40px; font-size: 13.5px; }
+        .sample .appic-tags-view-container { display: flex; gap: 6px; padding: 7px 16px; font-size: 12px; }
+        .sample .tags-view-item { padding: 4px 13px; }
+        .sample .d2-container-full__body { padding: 16px; }
+        .sample .appic-table-form-header { display: flex; align-items: center; gap: 10px; padding: 15px 16px; background: #ffffff; margin-bottom: 14px; border: 1px solid var(--apic-line); }
+        .sample .appic-content { background: #ffffff; padding: 14px 16px 12px; border: 1px solid var(--apic-line); }
+        :where(#gallery) .sample .el-input__inner { min-width: 0; width: 25%; padding: 0 11px; border: 1px solid var(--apic-line); border-radius: 6px; height: 32px; background: #ffffff; }
+        :where(#gallery) .sample .el-input__inner:focus { outline: none; }
+        :where(#gallery) .sample .el-button:not(.el-button--text) { border: 1px solid var(--apic-line); height: 32px; padding: 0 18px; border-radius: 6px; font-weight: 500; }
+        .sample table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
+        .sample th, .sample td { padding: 0 12px; height: 38px; border-bottom: 1px solid var(--apic-line); }
+        .sample .ok { color: #0f6a4b; background: #e3f7ee; box-shadow: inset 0 0 0 1px rgba(15, 106, 75, .14); }
+        .sample .off { color: #855516; background: #fef3db; box-shadow: inset 0 0 0 1px rgba(133, 85, 22, .16); }
+        .sample .ok, .sample .off { display: inline-block; font-size: 12px; font-weight: 500; padding: 1px 9px; border-radius: 999px; }
+        .sample .el-pagination { color: var(--apic-muted); display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 11px; font-size: 12px; }
+        .sample .el-pager { list-style: none; margin: 0; padding: 0; }
+        .sample .el-pager li { padding: 3px 10px; border-radius: 5px; font-weight: 600; }
+        .sample dialog { border: none; padding: 0; width: min(390px, 90vw); color: var(--apic-ink); background: #ffffff; }
+        .sample dialog::backdrop { background: rgba(15, 23, 42, .46); backdrop-filter: blur(2px); }
+        .sample .el-dialog__header { padding: 15px 20px; font-size: 15.5px; font-weight: 600; }
+        .sample .el-dialog__footer { padding: 12px 18px; text-align: right; }
+        .sample .el-dialog__body { padding: 22px 20px; font-size: 13.5px; }
+        @media(max-width: 960px) {
+            .sample .logo-group img { transform: scale(.78); }
+        }
+        @media(max-width: 780px) {
+            .sample .optional { display: none; }
+            .sample .d2-layout-header-aside-group, .sample .d2-theme-header { grid-template-columns: 18% minmax(0, 1fr); }
+            .sample .logo-group, .sample .el-menu-item { justify-content: center; padding: 0 5px; gap: 4px; }
+            #gallery .sample .d2-theme-header .logo-group img { width: 34px; height: 38px; content: var(--apic-brand-icon); transform: scale(.76); }
+            .sample .appic-table-form-header { flex-wrap: wrap; gap: 6px; padding: 10px; }
+            .sample .appic-content, .sample .d2-container-full__body { padding: 9px; }
+            :where(#gallery) .sample .el-input__inner { flex: auto; }
+            :where(#gallery) .sample .el-button:not(.el-button--text) { padding: 0 12px; }
+            .sample th, .sample td { padding: 0 6px; }
+        }
+        @media(max-width: 540px) {
+            .sample .d2-layout-header-aside-group, .sample .d2-theme-header { grid-template-columns: 38px minmax(0, 1fr); }
+            .sample .el-menu-item span, .sample .status, .sample .appic-header-right .avatar { display: none; }
             .sample .appic-header-right { padding: 0 7px; }
             .sample .appic-tags-view-container { padding: 4px; }
             .sample .tags-view-item { padding: 4px 7px; }
             .sample { font-size: 12px; }
-            .sample .el-table .el-button { padding:0; }
-            :where(#gallery) .sample .el-input__inner { width:42%; padding: 0 4px; }
+            .sample .el-table .el-button { padding: 0; }
+            :where(#gallery) .sample .el-input__inner { width: 42%; padding: 0 6px; }
         }
     `;
 
@@ -792,40 +1042,51 @@ function createThemeGallery(themes, root, icon, local, onApply) {
         ['100032', '悦读时光', 'iOS', '已启用'],
         ['100033', '轻享音乐', 'Android', '已暂停']
     ];
+    function swatches(theme) {
+        const first = theme.styles?.badge || theme.colors.logo;
+        const third = theme.styles?.metal || theme.colors.canvas;
+        return `<span class="swatches" aria-hidden="true"><i style="background:${first}"></i><i style="background:${theme.colors.accent}"></i><i style="background:${third}"></i></span>`;
+    }
     gallery.innerHTML = `
         <style>${controls}${layout}</style>
         <style data-sheet></style>
         <div class="heading">
             <h1 id="theme-title">界面主题</h1>
-            <span class="hint">${local ? '仅在本地预览，不影响线上设置' : '选择款式预览，应用后同步到本站已打开的标签页'}</span>
+            <span class="hint">${local ? '仅在本地预览，不影响线上设置' : '选择款式实时预览，应用后同步至本站已打开的标签页'}</span>
         </div>
         <div class="collection" role="group" aria-label="主题系列">
             ${themes.groups.map((group, index) => `
                 <button type="button" class="series preview-${themes.choices.find(t => t.group === group).id}" data-group="${group}">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">${groupIcons[index]}</svg>${group}
+                    <span class="series-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${groupMeta[index].icon}</svg></span>
+                    <span class="series-text"><span class="series-title">${group}</span><span class="series-sub">${groupMeta[index].sub}</span></span>
                 </button>`).join('')}
         </div>
         <div class="themes" role="radiogroup" aria-label="主题款式">
             ${themes.choices.map(theme => `
                 <label class="theme" data-series="${theme.group}">
                     <input type="radio" name="theme" id="theme-${theme.id}" value="${theme.id}" aria-label="${theme.name}">
-                    <span class="card ${theme.assets ? 'cover preview-' + theme.id : ''}">
+                    <span class="card preview-${theme.id}${theme.assets ? ' cover' : ''}">
                         ${theme.assets ? `<span class="portrait preview-${theme.id}"></span>` :
-                            `<span class="mini preview-${theme.id}">${themePreview(theme)}</span>`}
-                        <span class="caption">${theme.name}${theme.subject ? `<small>${theme.subject}</small>` : ''}</span>
+                            `<span class="mini">${themePreview(theme)}</span>`}
+                        <span class="caption">${theme.name}${theme.subject ? `<small>${theme.subject}</small>` : ''}${swatches(theme)}</span>
                         <span class="mark">${icon('check')}</span>
                     </span>
                 </label>`).join('')}
         </div>
         <section class="showcase" aria-label="主题效果预览">
+            <div class="window-bar" aria-hidden="true">
+                <span class="window-dot"></span><span class="window-dot"></span><span class="window-dot"></span>
+                <span class="window-label">CMS 工作台实时预览</span>
+                <span class="window-tip">可交互试用筛选、重置与详情弹窗</span>
+            </div>
             <div class="sample">
                 <div class="d2-layout-header-aside-group">
                     <div class="d2-theme-header">
-                        <strong class="logo-group">${icon('layers')}<span>ApicMob</span></strong>
+                        <div class="logo-group"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="ApicMob CMS"></div>
                         <div class="appic-header-right">${icon('layers')} SDK　/　应用管理 <span class="avatar">A</span></div>
                     </div>
                     <div class="d2-theme-container-aside">
-                        ${['数据统计','应用管理','配置管理','系统管理'].map((name, i) => `<div class="el-menu-item ${i === 1 ? 'is-active' : ''}">${icon(['shield-check','layers','upload','settings'][i])}<span>${name}</span></div>`).join('')}
+                        ${['数据统计', '应用管理', '配置管理', '系统管理'].map((name, i) => `<div class="el-menu-item ${i === 1 ? 'is-active' : ''}">${icon(['shield-check', 'layers', 'upload', 'settings'][i])}<span>${name}</span></div>`).join('')}
                     </div>
                     <div class="d2-container-full">
                         <div class="appic-tags-view-container"><span class="tags-view-item">首页</span><span class="tags-view-item active">应用管理　×</span></div>
@@ -909,7 +1170,9 @@ function createThemeGallery(themes, root, icon, local, onApply) {
             draft = id;
         }
         query('[data-title]').textContent = theme.group + ' · ' + theme.name;
-        query('[data-mode]').textContent = draft === applied ? '当前使用' : '正在预览';
+        const mode = query('[data-mode]');
+        mode.textContent = draft === applied ? '当前使用' : '正在预览';
+        mode.dataset.preview = String(draft !== applied);
         query('.apply').disabled = query('.cancel').disabled = draft === applied;
     }
     gallery.querySelectorAll('.series').forEach(button => button.addEventListener('click', () => {
@@ -938,38 +1201,67 @@ function createCmsThemes(skins) {
 
     const STYLE_ID = 'apicmob-cms-theme-style';
     const ATTRIBUTE = 'data-apicmob-theme';
+    const WORDMARK = 'M2.5 0H15V3H3.5V6H13.2C14.3 6 15 6.7 15 7.8V12.5C15 13.9 13.9 15 12.5 15H0V12H11.5V9H1.8C.7 9 0 8.3 0 7.2V2.5C0 1.1 1.1 0 2.5 0ZM18 0H22L26.5 6.2L31 0H35L28.3 9V15H24.7V9ZM39.5 0H52V3H40.5V6H50.2C51.3 6 52 6.7 52 7.8V12.5C52 13.9 50.9 15 49.5 15H37V12H48.5V9H38.8C37.7 9 37 8.3 37 7.2V2.5C37 1.1 38.1 0 39.5 0ZM55 0H70V3H64.3V15H60.7V3H55ZM73 0H87V3H76.5V6H85.5V9H76.5V12H87V15H73ZM90 0H94.2L100 8.2L105.8 0H110V15H106.5V5.4L101.2 12.8H98.8L93.5 5.4V15H90Z';
+
+    // Re-lights the authentic 3-ribbon interlocking isometric hexagon & SYSTEM
+    // wordmark in each base theme's palette for both expanded & collapsed states.
+    function baseLogo([c1, c2, c3, c4], textInk, open) {
+        const width = open ? 156 : 34;
+        const word = open ? `<g transform="translate(44 11.5) skewX(-10)" fill="${textInk}"><path d="${WORDMARK}"/></g>` : '';
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="38" viewBox="0 0 ${width} 38"><defs>
+            <linearGradient id="cb1" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient>
+            <linearGradient id="cb2" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${c2}"/><stop offset="1" stop-color="${c3}"/></linearGradient>
+            <linearGradient id="cb3" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${c1}"/><stop offset="1" stop-color="${c4}"/></linearGradient>
+            </defs>
+            <path fill="url(#cb1)" d="M17 1.5L31.5 9.8V24.5L25.2 28.1V13.4L13.5 6.7V3.5Z"/><path fill="${c4}" opacity=".35" d="M25.2 13.4L31.5 9.8V24.5L25.2 28.1Z"/>
+            <path fill="url(#cb2)" d="M13.5 6.7L19.8 10.3L8.8 16.6V27.6L2.5 24V13Z"/><path fill="${c1}" opacity=".42" d="M2.5 13L13.5 6.7L19.8 10.3L8.8 16.6Z"/>
+            <path fill="url(#cb3)" d="M8.8 24L17 28.7L25.2 24L31.5 27.6L17 36L2.5 27.6Z"/><path fill="${c4}" opacity=".4" d="M17 28.7L31.5 20.4V27.6L17 36Z"/>
+            ${word}</svg>`;
+        return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
+    }
 
     // The native palette is only used by the settings page and its thumbnail.
     const choices = [
         {
-            id: 'default', name: '原生', colors: {
-                nav: '#727cf5', end: '#697ef0', logo: '#8079e6', menu: '#f0f2ff', active: '#ffffff24', marker: '#fff',
-                accent: '#5563d6', strong: '#414eb9', wash: '#edf0ff', canvas: '#f6f7fb', head: '#f1f3fa',
-                ink: '#22283d', muted: '#646d82', line: '#e1e5ef', radius: '4px', control: '20px'
+            id: 'default', name: '原生', cube: ['#a5f3fc', '#f472b6', '#c084fc', '#4f46e5'], colors: {
+                nav: '#6875f5', end: '#5865e8', logo: '#5d69ea', menu: '#eef0ff', active: '#ffffff24', marker: '#ffffff',
+                accent: '#5462dc', strong: '#424fc4', wash: '#eef0ff', canvas: '#f5f7fb', head: '#f0f3f9',
+                ink: '#1e2438', muted: '#646e84', line: '#e1e6f0', radius: '8px', control: '6px'
             }
         },
         {
-            id: 'ocean', name: '深海蓝', colors: {
-                nav: '#192e50', end: '#0d1930', logo: '#192e50', menu: '#c6d5ee', active: '#29529a', marker: '#badeff',
-                accent: '#235ed8', strong: '#1748af', wash: '#e8f1ff', canvas: '#eff4fb', head: '#eaf0fa',
-                ink: '#152640', muted: '#526785', line: '#dae4f2', radius: '10px', control: '7px'
+            id: 'ocean', name: '深海蓝', cube: ['#bae6fd', '#60a5fa', '#2563eb', '#1e40af'], colors: {
+                nav: '#111d32', end: '#0a1220', logo: '#0e182a', menu: '#c8d4e9', active: '#1d3b6e', marker: '#93c5fd',
+                accent: '#2563eb', strong: '#1d4ed8', wash: '#eff6ff', canvas: '#f4f7fb', head: '#ecf1f8',
+                ink: '#0f172a', muted: '#55657e', line: '#dbe3ef', radius: '10px', control: '6px'
             }
         },
         {
-            id: 'celadon', name: '青瓷绿', colors: {
-                nav: '#d4ede4', end: '#eaf5ed', logo: '#10594e', menu: '#28584f', active: '#ffffffd9', marker: '#087760',
-                accent: '#087763', strong: '#06584b', wash: '#def4ed', canvas: '#eff6f3', head: '#e8f3ef',
-                ink: '#153b35', muted: '#4c6d65', line: '#d8e8e2', radius: '14px', control: '18px'
+            id: 'celadon', name: '青瓷绿', cube: ['#a7f3d0', '#2dd4bf', '#0d7664', '#0f5449'],
+            styles: { 'logo-ink': '#123831', 'logo-tag': '#0d7664', 'logo-tag-ink': '#ffffff' },
+            colors: {
+                nav: '#dfefe9', end: '#ecf5f1', logo: '#d4eae2', menu: '#234e46', active: '#ffffffeb', marker: '#0b6e5c',
+                accent: '#0d7664', strong: '#095c4e', wash: '#e5f5ef', canvas: '#f3f8f6', head: '#eaf3ef',
+                ink: '#13322c', muted: '#4d6b64', line: '#d4e5df', radius: '10px', control: '7px'
             }
         },
         {
-            id: 'clay', name: '赤陶橙', colors: {
-                nav: '#55332f', end: '#2e2026', logo: '#55332f', menu: '#f0dbd0', active: '#844939', marker: '#ffd3b5',
-                accent: '#b44820', strong: '#923313', wash: '#ffebde', canvas: '#f8f3ec', head: '#f7eee4',
-                ink: '#402b25', muted: '#796054', line: '#ebded2', radius: '6px', control: '5px'
+            id: 'clay', name: '赤陶橙', cube: ['#fed7aa', '#fb923c', '#c25127', '#7c2d12'],
+            styles: { 'logo-ink': '#fff7f0' },
+            colors: {
+                nav: '#2d1f1c', end: '#1b1210', logo: '#241816', menu: '#eadbd3', active: '#5e2f23', marker: '#fdba8c',
+                accent: '#c25127', strong: '#9e3e1b', wash: '#fff1ea', canvas: '#f8f5f0', head: '#f2ece4',
+                ink: '#281c18', muted: '#6e5a50', line: '#e5dcd2', radius: '8px', control: '6px'
             }
         }
-    ].map(theme => ({ ...theme, group: '基础主题' })).concat(skins);
+    ].map(({ cube, styles, ...theme }) => {
+        const ink = styles?.['logo-ink'] || '#ffffff';
+        return {
+            ...theme,
+            group: '基础主题',
+            styles: { ...styles, 'brand-all': baseLogo(cube, ink, true), 'brand-icon': baseLogo(cube, ink, false) }
+        };
+    }).concat(skins);
     const groups = [...new Set(choices.map(theme => theme.group))];
 
     function normalize(id) {
@@ -980,25 +1272,49 @@ function createCmsThemes(skins) {
         return Object.entries({ ...theme.colors, ...theme.styles }).map(([key, value]) => `--apic-${key}:${value};`).join('');
     }
 
-    // Only theme presentation. In particular leave sizes, overflow, positioning,
-    // status colors and the background of individual business data cells intact.
+    // Only theme presentation. Leave box geometry, overflow, positioning,
+    // status colors and individual business data cell backgrounds untouched.
     const css = `
-        /* D2Admin: the logo and menu sit on top of one shared background. */
+        /* D2Admin shell: unified architectural navigation rail, themed logo & header */
         html[data-apicmob-theme] .d2-layout-header-aside-group {
-            background: linear-gradient(165deg, var(--apic-nav), var(--apic-end) 72%) !important;
+            background: linear-gradient(170deg, var(--apic-nav) 0%, var(--apic-end) 78%) !important;
         }
         html[data-apicmob-theme] .d2-layout-header-aside-mask { background: none !important; }
         html[data-apicmob-theme] .d2-theme-header .logo-group {
-            color: white !important;
+            color: var(--apic-logo-ink, #ffffff) !important;
             background: var(--apic-logo) !important;
+            box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--apic-logo-ink, #ffffff) 10%, transparent);
+        }
+        html[data-apicmob-theme] .d2-theme-header .logo-group img {
+            width: 156px;
+            height: 38px;
+            object-fit: contain;
+            content: var(--apic-brand-all);
+            background: var(--apic-brand-bg, none);
+        }
+        html[data-apicmob-theme] :is(.d2-theme-header .logo-group img[src*="icon-only"], .d2-theme-header .logo-group .asideCollapse img) {
+            width: 34px;
+            height: 38px;
+            content: var(--apic-brand-icon);
+        }
+        html[data-apicmob-theme] .d2-theme-header .logo-group .suffix-bage {
+            background: var(--apic-logo-tag, var(--apic-active)) !important;
+            color: var(--apic-logo-tag-ink, var(--apic-marker)) !important;
+            border-radius: 4px;
+            box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+        }
+        html[data-apicmob-theme] .d2-theme-header .logo-group > div > div:last-child {
+            color: color-mix(in srgb, var(--apic-logo-ink, #ffffff) 68%, transparent);
+            font-variant-numeric: tabular-nums;
         }
         html[data-apicmob-theme] .appic-header-right {
-            background: #fff !important;
-            box-shadow: inset 0 -1px var(--apic-line);
+            background-color: #ffffff !important;
+            box-shadow: inset 0 -1px 0 var(--apic-line), 0 1px 2px rgba(15, 23, 42, .03);
         }
         html[data-apicmob-theme] .appic-header-right .toggle-aside-btn__icon {
-            background: var(--apic-accent) !important;
-            color: #fff !important;
+            background-color: var(--apic-wash) !important;
+            color: var(--apic-accent) !important;
+            border-radius: var(--apic-control);
         }
         html[data-apicmob-theme] .app-breadcrumb :is(.el-breadcrumb__inner, .no-redirect) { color: var(--apic-muted); }
         html[data-apicmob-theme] .app-breadcrumb .el-breadcrumb__inner a:hover { color: var(--apic-accent); }
@@ -1006,53 +1322,72 @@ function createCmsThemes(skins) {
             background: transparent !important;
             border-color: transparent !important;
         }
-        html[data-apicmob-theme] .el-menu--vertical .el-menu--popup { background: var(--apic-nav) !important; }
+        html[data-apicmob-theme] .d2-theme-container-aside {
+            box-shadow: inset -1px 0 0 rgba(255, 255, 255, .06);
+        }
+        html[data-apicmob-theme] .el-menu--vertical .el-menu--popup {
+            background: var(--apic-nav) !important;
+            border-radius: var(--apic-radius);
+            box-shadow: 0 12px 32px rgba(15, 23, 42, .24), 0 0 0 1px rgba(255, 255, 255, .08);
+        }
         html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title) {
             background: transparent !important;
             color: var(--apic-menu) !important;
+            transition: background-color .16s ease, color .16s ease;
         }
         html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title) i {
             color: inherit !important;
+            opacity: .86;
         }
         html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title):hover {
-            background: color-mix(in srgb, var(--apic-menu) 12%, transparent) !important;
+            background: color-mix(in srgb, var(--apic-menu) 10%, transparent) !important;
         }
         html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item.is-active, .el-submenu.is-active:not(.is-opened) > .el-submenu__title) {
             background: var(--apic-active) !important;
-            box-shadow: inset 3px 0 var(--apic-marker);
+            box-shadow: inset 3px 0 0 var(--apic-marker), inset 0 1px 0 rgba(255, 255, 255, .08);
             color: var(--apic-marker) !important;
             font-weight: 600;
         }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item.is-active, .el-submenu.is-active:not(.is-opened) > .el-submenu__title) i {
+            opacity: 1;
+        }
 
-        /* Workspace, open pages and native panels */
+        /* Calm, elevated workspace surfaces and open page tabs */
         html[data-apicmob-theme] :is(.d2-theme-container-main-layer, .d2-container-full, .d2-container-full__body, .d2-container-card, .d2-container-card__body) {
             background-color: var(--apic-canvas) !important;
             color: var(--apic-ink);
         }
         html[data-apicmob-theme] .d2-theme-container-main-body { box-shadow: none !important; }
         html[data-apicmob-theme] .appic-tags-view-container {
-            background: var(--apic-canvas) !important;
-            box-shadow: inset 0 -1px var(--apic-line) !important;
+            background-color: color-mix(in srgb, var(--apic-canvas) 68%, #ffffff) !important;
+            box-shadow: inset 0 -1px 0 var(--apic-line) !important;
         }
         html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item) {
             background: transparent !important;
             color: var(--apic-muted) !important;
             border-radius: var(--apic-control) !important;
+            transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
         }
-        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item):is(.active, :hover) {
-            background: #fff !important;
+        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item):hover {
+            background-color: rgba(255, 255, 255, .72) !important;
+            color: var(--apic-ink) !important;
+        }
+        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item).active {
+            background-color: #ffffff !important;
             color: var(--apic-accent) !important;
-            box-shadow: 0 1px 3px #17223812, inset 0 0 0 1px var(--apic-line);
+            font-weight: 600;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .06), inset 0 0 0 1px var(--apic-line);
         }
         html[data-apicmob-theme] .appic-tags-view-container .active::before { background: var(--apic-accent) !important; }
         html[data-apicmob-theme] :is(.appic-table-form-header, .appic-content, .apicmob-gt-panel, .el-card) {
-            border-color: var(--apic-line);
+            background-color: #ffffff;
+            border-color: color-mix(in srgb, var(--apic-line) 82%, transparent);
             border-radius: var(--apic-radius) !important;
-            box-shadow: 0 2px 6px #1d253609, 0 6px 20px #1d253604, 0 0 0 1px var(--apic-line) !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .03), 0 6px 20px -4px rgba(15, 23, 42, .05), 0 0 0 1px color-mix(in srgb, var(--apic-line) 85%, transparent) !important;
         }
         html[data-apicmob-theme] :is(.el-dialog, .el-message-box, .apicmob-dialog, .aat-modal, .adb-modal, .adb-prompt, .apu-modal) {
             border-radius: var(--apic-radius);
-            box-shadow: 0 16px 54px #10192a30, 0 2px 8px #10192a14;
+            box-shadow: 0 24px 64px -12px rgba(15, 23, 42, .26), 0 4px 16px -2px rgba(15, 23, 42, .08), 0 0 0 1px color-mix(in srgb, var(--apic-line) 90%, transparent);
         }
         html[data-apicmob-theme] :is(.el-dialog__title, .el-message-box__title, .apicmob-gt-head__title, .apicmob-gt-name, .dlg-head, .apu-head, .aat-hd, .adb-head) {
             color: var(--apic-ink);
@@ -1062,20 +1397,22 @@ function createCmsThemes(skins) {
         html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)) {
             background-color: var(--apic-accent) !important;
             border-color: var(--apic-accent) !important;
-            color: white !important;
+            color: #ffffff !important;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 1px 2px rgba(15, 23, 42, .08);
         }
         html[data-apicmob-theme] .el-button--primary.is-plain {
             background-color: var(--apic-wash) !important;
-            border-color: color-mix(in srgb, var(--apic-accent) 38%, white) !important;
+            border-color: color-mix(in srgb, var(--apic-accent) 34%, #ffffff) !important;
             color: var(--apic-accent) !important;
+            box-shadow: none;
         }
         html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)):not(.is-disabled, :disabled, .is-loading):is(:hover, :active) {
             background-color: var(--apic-strong) !important;
             border-color: var(--apic-strong) !important;
-            color: white !important;
+            color: #ffffff !important;
         }
         html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary):is(.is-disabled, :disabled) { opacity: .5; }
-        html[data-apicmob-theme] :is(.el-button.is-round:not(.is-circle), .aat-btn, :where(#dynamic-report-back-btn)) {
+        html[data-apicmob-theme] :is(.el-button:not(.is-circle), .aat-btn, :where(#dynamic-report-back-btn)) {
             border-radius: var(--apic-control) !important;
         }
         html[data-apicmob-theme] :is(.el-button--text:not(.apicmob-gt-danger), .el-link--primary, .adb-link):not(.is-disabled, :disabled) {
@@ -1091,12 +1428,17 @@ function createCmsThemes(skins) {
 
         /* Inputs, selection, tabs and dropdowns (including portals under body). */
         html[data-apicmob-theme] :is(.el-input__inner, .el-textarea__inner, .aat-input, .aat-select, .apu-input):not(:disabled, .is-error *, .is-success *) {
-            border-color: color-mix(in srgb, var(--apic-muted) 32%, white);
+            border-color: var(--apic-line);
+            border-radius: var(--apic-control);
+            transition: border-color .15s ease, box-shadow .15s ease;
+        }
+        html[data-apicmob-theme] :is(.el-input__inner, .el-textarea__inner, .aat-input, .aat-select, .apu-input):not(:disabled, :focus, .is-error *, .is-success *, .is-focus *):hover {
+            border-color: color-mix(in srgb, var(--apic-muted) 48%, var(--apic-line));
         }
         html[data-apicmob-theme] :is(.el-input__inner, .el-textarea__inner, .aat-input, .aat-select, .apu-input):not(.is-error *, .is-success *):focus,
         html[data-apicmob-theme] .el-select .el-input.is-focus .el-input__inner:not(.is-error *, .is-success *) {
             border-color: var(--apic-accent);
-            box-shadow: 0 0 0 3px var(--apic-wash);
+            box-shadow: 0 0 0 3px color-mix(in srgb, var(--apic-accent) 15%, transparent);
         }
         html[data-apicmob-theme] :is(.el-tabs__active-bar, .dlg-step-num, .adb-bar-fill) { background-color: var(--apic-accent); }
         html[data-apicmob-theme] :is(.el-tabs__item, .el-select-dropdown__item, .el-dropdown-menu__item):not(.is-disabled):is(.is-active, .selected, :hover),
@@ -1114,7 +1456,7 @@ function createCmsThemes(skins) {
             color: var(--apic-accent);
         }
 
-        /* Both table engines duplicate the headers and rows for fixed columns. */
+        /* Both table engines duplicate headers and rows for fixed columns. */
         html[data-apicmob-theme] :is(.vxe-table, .el-table) {
             color: var(--apic-ink);
             font-variant-numeric: tabular-nums;
@@ -1125,7 +1467,7 @@ function createCmsThemes(skins) {
             font-weight: 600;
         }
         html[data-apicmob-theme] :is(.vxe-body--row.row--stripe, .el-table--striped .el-table__body tr.el-table__row--striped > td.el-table__cell) {
-            background-color: color-mix(in srgb, var(--apic-head) 36%, white);
+            background-color: color-mix(in srgb, var(--apic-head) 34%, #ffffff);
         }
         html[data-apicmob-theme] :is(.vxe-body--row.row--hover, .vxe-body--row.row--current, .vxe-body--row:hover,
             .el-table .el-table__body tr:is(.hover-row, .current-row, :hover) > td.el-table__cell, .apicmob-dialog .dlg-row:not(.is-unavailable):has(input:checked)) {
@@ -1136,161 +1478,174 @@ function createCmsThemes(skins) {
         }
         html[data-apicmob-theme] :is(.vxe-pager.is--background .vxe-pager--num-btn.is--active, .el-pagination.is-background .el-pager li.active) {
             background-color: var(--apic-accent);
-            color: white;
+            color: #ffffff;
+            border-radius: var(--apic-control);
         }
         html[data-apicmob-theme] :is(.apicmob-dialog, .adb-modal, .apu-modal) input { accent-color: var(--apic-accent); }
         html[data-apicmob-theme] .apicmob-dialog .dlg-row:has(input:checked) { box-shadow: inset 3px 0 var(--apic-accent); }
         html[data-apicmob-theme] .apicmob-dialog .dlg-mode:has(input:checked) { color: var(--apic-accent); }
     `;
 
-    // Artwork only occupies the chrome. No overlays, extra DOM, layout changes
-    // or blanket cell backgrounds (both table libraries use fixed replicas).
+    // Art-directed collector's skins: rich atmospheric rail, bespoke collector's
+    // logos and jewel-grade controls, while keeping data surfaces calm.
     const immersive = `
         html[data-apicmob-theme] {
-            --apic-launch: var(--apic-grain), linear-gradient(var(--apic-nav),var(--apic-end));
+            --apic-launch: linear-gradient(155deg, var(--apic-badge, var(--apic-logo)) 0%, color-mix(in srgb, var(--apic-badge, var(--apic-logo)) 76%, #000000) 100%);
             --apic-launch-ink: var(--apic-metal);
             --apic-sliders: none;
             --apic-gear: block;
-            --apic-panorama: linear-gradient(90deg,var(--apic-face) calc(50% - 88px),transparent 50%,var(--apic-face) calc(50% + 88px)),
-                var(--apic-scene) var(--apic-vista) / 280px auto no-repeat var(--apic-face);
-            --apic-enamel: var(--apic-grain), linear-gradient(178deg, var(--apic-light), var(--apic-accent) 45%, var(--apic-shadow));
-            --apic-engrave: inset 0 0 0 1px var(--apic-edge), inset 0 0 0 3px var(--apic-face), inset 0 0 0 4px var(--apic-line);
-            --apic-inlay: radial-gradient(circle at 6px 50%, var(--apic-metal) 0 1.3px, transparent 2px),
-                radial-gradient(circle at calc(100% - 6px) 50%, var(--apic-metal) 0 1.3px, transparent 2px);
+            --apic-panorama: linear-gradient(90deg, #ffffff 0%, #ffffff 64%, color-mix(in srgb, var(--apic-wash) 46%, #ffffff) 100%);
+            --apic-enamel: linear-gradient(180deg, color-mix(in srgb, var(--apic-light) 34%, var(--apic-accent)) 0%, var(--apic-accent) 52%, var(--apic-strong) 100%);
         }
         html[data-apicmob-theme] .d2-theme-header .logo-group {
-            background: var(--apic-grain), linear-gradient(var(--apic-nav), var(--apic-end)) !important;
-            box-shadow: inset 0 -2px var(--apic-metal), inset -1px 0 var(--apic-edge);
+            background:
+                radial-gradient(130px 52px at 50% 42%, color-mix(in srgb, var(--apic-metal) 12%, transparent), transparent 76%),
+                var(--apic-grain),
+                linear-gradient(180deg, var(--apic-logo) 0%, color-mix(in srgb, var(--apic-logo) 72%, var(--apic-backdrop)) 100%) !important;
+            box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--apic-metal) 28%, transparent), inset -1px 0 0 color-mix(in srgb, var(--apic-metal) 20%, rgba(255, 255, 255, .06));
+        }
+        html[data-apicmob-theme][data-apicmob-theme="ink"] .d2-theme-header .logo-group {
+            background: linear-gradient(180deg, var(--apic-logo) 0%, var(--apic-backdrop) 100%) !important;
+            box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--apic-line) 78%, transparent), inset -1px 0 0 var(--apic-line);
         }
         html[data-apicmob-theme] .d2-layout-header-aside-group .d2-theme-container-aside {
             background:
-                var(--apic-frame),
-                linear-gradient(to bottom, var(--apic-nav), var(--apic-backdrop) calc(100% - var(--apic-height)), transparent calc(100% - var(--apic-height) * .79), #0909101a),
+                var(--apic-scrim),
                 var(--apic-portrait) var(--apic-crop) bottom / auto var(--apic-height) no-repeat,
                 var(--apic-backdrop) !important;
-            box-shadow: inset -2px 0 var(--apic-edge), inset -3px 0 var(--apic-metal);
+            box-shadow: inset -1px 0 0 color-mix(in srgb, var(--apic-metal) 22%, rgba(255, 255, 255, .08));
+        }
+        html[data-apicmob-theme][data-apicmob-theme="ink"] .d2-layout-header-aside-group .d2-theme-container-aside {
+            background-blend-mode: normal, normal, multiply, normal !important;
+            box-shadow: inset -1px 0 0 var(--apic-line);
         }
         html[data-apicmob-theme] .d2-theme-container-aside :is(.el-menu-item, .el-submenu__title) {
-            background: color-mix(in srgb, var(--apic-nav) 72%, transparent) !important;
-            text-shadow: 0 1px 2px var(--apic-end);
+            background: color-mix(in srgb, var(--apic-backdrop) 86%, transparent) !important;
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
         }
-        html[data-apicmob-theme] :is(.d2-theme-container-aside,.el-menu--vertical) :is(.el-menu-item,.el-submenu__title):hover {
-            background: var(--apic-grain), var(--apic-active) !important;
+        html[data-apicmob-theme][data-apicmob-theme="ink"] .d2-theme-container-aside :is(.el-menu-item, .el-submenu__title) {
+            background: color-mix(in srgb, var(--apic-backdrop) 94%, transparent) !important;
+        }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title) {
+            text-shadow: 0 1px 2px rgba(0, 0, 0, .28);
+        }
+        html[data-apicmob-theme][data-apicmob-theme="ink"] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title) {
+            text-shadow: 0 1px 0 rgba(255, 255, 255, .65);
+        }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title):hover {
+            background: color-mix(in srgb, var(--apic-active) 76%, var(--apic-backdrop)) !important;
             color: var(--apic-marker) !important;
         }
-        html[data-apicmob-theme] :is(.d2-theme-container-aside,.el-menu--vertical) :is(.el-menu-item.is-active,.el-submenu.is-active:not(.is-opened) > .el-submenu__title) {
-            background: var(--apic-frame), var(--apic-grain), linear-gradient(100deg, var(--apic-active) 65%,var(--apic-end)) !important;
-            box-shadow: var(--apic-rim), inset 4px 0 var(--apic-metal);
-            border-radius: var(--apic-control);
+        html[data-apicmob-theme][data-apicmob-theme="ink"] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item, .el-submenu__title):hover {
+            background: color-mix(in srgb, var(--apic-wash) 72%, var(--apic-backdrop)) !important;
+            color: var(--apic-accent) !important;
+        }
+        html[data-apicmob-theme] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item.is-active, .el-submenu.is-active:not(.is-opened) > .el-submenu__title) {
+            background: linear-gradient(90deg, color-mix(in srgb, var(--apic-active) 94%, var(--apic-metal)) 0%, color-mix(in srgb, var(--apic-active) 62%, transparent) 100%) !important;
+            box-shadow: inset 3px 0 0 var(--apic-metal), inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 -1px 0 rgba(0, 0, 0, .18);
+            color: var(--apic-marker) !important;
+        }
+        html[data-apicmob-theme][data-apicmob-theme="ink"] :is(.d2-theme-container-aside, .el-menu--vertical) :is(.el-menu-item.is-active, .el-submenu.is-active:not(.is-opened) > .el-submenu__title) {
+            background: linear-gradient(92deg, var(--apic-active) 0%, var(--apic-strong) 100%) !important;
+            box-shadow: inset 3px 0 0 var(--apic-metal), 0 2px 6px rgba(112, 34, 23, .18);
             color: var(--apic-marker) !important;
         }
         html[data-apicmob-theme] .appic-header-right {
             background: var(--apic-panorama) !important;
-            box-shadow: inset 0 -1px var(--apic-edge), inset 0 -3px var(--apic-metal);
+            box-shadow: inset 0 -1px 0 var(--apic-line), 0 1px 3px rgba(15, 23, 42, .03);
         }
-        html[data-apicmob-theme] .app-breadcrumb .el-breadcrumb__inner { text-shadow: 0 0 3px var(--apic-face),0 0 5px var(--apic-face); }
         html[data-apicmob-theme] .appic-tags-view-container {
-            background: var(--apic-grain), linear-gradient(0deg, var(--apic-line),var(--apic-face)) !important;
-            box-shadow: inset 0 -1px var(--apic-edge) !important;
+            background: linear-gradient(180deg, color-mix(in srgb, var(--apic-face) 82%, var(--apic-canvas)) 0%, var(--apic-canvas) 100%) !important;
+            box-shadow: inset 0 -1px 0 var(--apic-line) !important;
         }
-        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item,.no-tags-view-item) {
-            color: var(--apic-ink) !important;
+        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item, .no-tags-view-item).active {
+            background: #ffffff !important;
+            color: var(--apic-accent) !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, .07), inset 0 0 0 1px color-mix(in srgb, var(--apic-accent) 28%, var(--apic-line)), inset 0 1.5px 0 var(--apic-accent);
         }
-        html[data-apicmob-theme] .appic-tags-view-container :is(.tags-view-item,.no-tags-view-item):is(.active,:hover) {
-            background: var(--apic-enamel) !important;
-            box-shadow: var(--apic-rim);
-            color: white !important;
-        }
-        html[data-apicmob-theme] .appic-tags-view-container .active::before { background: var(--apic-metal) !important; }
+        html[data-apicmob-theme] .appic-tags-view-container .active::before { background: var(--apic-accent) !important; }
 
-        /* Bevels are drawn inside the existing dimensions, including on small controls. */
-        html[data-apicmob-theme] :is(.appic-table-form-header,.appic-content,.apicmob-gt-panel,.el-card) {
-            background: var(--apic-frame), linear-gradient(110deg,var(--apic-face),white 60%,var(--apic-face));
-            box-shadow: var(--apic-engrave), 0 3px 8px #10121f23 !important;
+        /* Tactile layered cards, crisp inputs and jewel-finish primary buttons */
+        html[data-apicmob-theme] :is(.appic-table-form-header, .appic-content, .apicmob-gt-panel, .el-card) {
+            background: linear-gradient(180deg, #ffffff 0%, var(--apic-face) 100%);
+            box-shadow: inset 0 1px 0 #ffffff, 0 1px 3px rgba(15, 23, 42, .04), 0 8px 24px -6px rgba(15, 23, 42, .06), 0 0 0 1px color-mix(in srgb, var(--apic-line) 88%, transparent) !important;
         }
-        html[data-apicmob-theme] :is(.appic-table-form-header,.apicmob-gt-panel--form) {
-            background: var(--apic-frame),var(--apic-grain),linear-gradient(105deg, var(--apic-face), #fff 54%,var(--apic-head)) !important;
+        html[data-apicmob-theme] :is(.appic-table-form-header, .apicmob-gt-panel--form) {
+            background: var(--apic-grain), linear-gradient(180deg, #ffffff 0%, var(--apic-face) 100%) !important;
         }
-        html[data-apicmob-theme] :is(.el-input__inner,.el-textarea__inner,.aat-input,.aat-select,.apu-input):not(:disabled,.is-error *,.is-success *) {
-            border-radius: var(--apic-control);
-        }
-        html[data-apicmob-theme] :is(.el-input__inner,.el-textarea__inner,.aat-input,.aat-select,.apu-input):not(:disabled,:focus,.is-error *,.is-success *,.is-focus *) {
-            background-color: var(--apic-face);
+        html[data-apicmob-theme] :is(.el-input__inner, .el-textarea__inner, .aat-input, .aat-select, .apu-input):not(:disabled, :focus, .is-error *, .is-success *, .is-focus *) {
+            background-color: #ffffff;
             border-color: var(--apic-line);
-            box-shadow: inset 0 2px 4px #1c14201c,inset 0 0 0 1px #fff8;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
             color: var(--apic-ink);
         }
-        html[data-apicmob-theme] :is(.el-button--default:not(.el-button--primary,.el-button--danger,.el-button--warning,.el-button--success,.el-button--info,.el-button--text),.aat-btn:not(.aat-btn-danger,.aat-btn-primary)):not(.is-disabled,:disabled,.is-loading,.is-circle) {
+        html[data-apicmob-theme] :is(.el-button--default:not(.el-button--primary, .el-button--danger, .el-button--warning, .el-button--success, .el-button--info, .el-button--text), .aat-btn:not(.aat-btn-danger, .aat-btn-primary)):not(.is-disabled, :disabled, .is-loading, .is-circle) {
             border-color: var(--apic-line);
             color: var(--apic-ink);
-            border-radius: var(--apic-control);
-            background: linear-gradient(white, var(--apic-head));
-            box-shadow: inset 0 0 0 1px var(--apic-face),0 1px 2px #10101518;
+            background: linear-gradient(180deg, #ffffff 0%, var(--apic-face) 100%);
+            box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(15, 23, 42, .04);
         }
-        html[data-apicmob-theme] :is(.el-button--primary,.aat-btn-primary,:where(#dynamic-report-back-btn)):not(.is-plain,.is-circle,.is-disabled,:disabled,.is-loading) {
-            border-color: var(--apic-edge) !important;
-            border-radius: var(--apic-control) !important;
-            background-image: var(--apic-inlay), var(--apic-enamel) !important;
-            box-shadow: var(--apic-rim), 0 2px 3px #0d102328 !important;
-            text-shadow: 0 1px 2px #0008;
+        html[data-apicmob-theme] :is(.el-button--default:not(.el-button--primary, .el-button--danger, .el-button--warning, .el-button--success, .el-button--info, .el-button--text), .aat-btn:not(.aat-btn-danger, .aat-btn-primary)):not(.is-disabled, :disabled, .is-loading, .is-circle):hover {
+            border-color: color-mix(in srgb, var(--apic-accent) 42%, var(--apic-line));
+            color: var(--apic-accent);
+            background: linear-gradient(180deg, #ffffff 0%, var(--apic-wash) 100%);
         }
-        html[data-apicmob-theme] :is(.el-button--primary,.aat-btn-primary,:where(#dynamic-report-back-btn)):not(.is-plain,.is-circle,.is-disabled,:disabled,.is-loading,:focus-visible,.el-button--mini,.el-button-group *) {
-            mask-image: var(--apic-cut);
-            mask-size: 100% 100%;
+        html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)):not(.is-plain, .is-circle, .is-disabled, :disabled, .is-loading) {
+            border-color: var(--apic-strong) !important;
+            background-image: var(--apic-enamel) !important;
+            box-shadow: var(--apic-rim), 0 1px 2px rgba(15, 23, 42, .14), 0 4px 10px -2px color-mix(in srgb, var(--apic-accent) 36%, transparent) !important;
+            text-shadow: 0 1px 1px rgba(0, 0, 0, .24);
         }
-        html[data-apicmob-theme] :is(.el-button--primary,.aat-btn-primary,:where(#dynamic-report-back-btn)):not(.is-plain,.is-disabled,:disabled,.is-loading):hover {
-            filter: brightness(1.14);
-            box-shadow: var(--apic-rim), 0 0 8px var(--apic-light) !important;
+        html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)):not(.is-plain, .is-disabled, :disabled, .is-loading):hover {
+            filter: brightness(1.07);
+            box-shadow: var(--apic-rim), 0 2px 4px rgba(15, 23, 42, .16), 0 6px 14px -2px color-mix(in srgb, var(--apic-accent) 46%, transparent) !important;
         }
-        html[data-apicmob-theme] :is(.el-button--primary,.aat-btn-primary,:where(#dynamic-report-back-btn)):not(.is-plain,.is-disabled,:disabled,.is-loading):active {
-            box-shadow: inset 0 3px 8px #0007, var(--apic-rim) !important;
-            filter: brightness(.88);
+        html[data-apicmob-theme] :is(.el-button--primary, .aat-btn-primary, :where(#dynamic-report-back-btn)):not(.is-plain, .is-disabled, :disabled, .is-loading):active {
+            box-shadow: inset 0 2px 5px rgba(0, 0, 0, .28) !important;
+            filter: brightness(.95);
         }
-        html[data-apicmob-theme] :is(.el-select-dropdown,.el-dropdown-menu,.el-picker-panel,.el-popover,.el-cascader__dropdown) {
-            border-color: var(--apic-edge);
-            background-color: var(--apic-face);
-            box-shadow: 0 0 0 1px var(--apic-line),0 6px 18px #13122c26;
-        }
-        html[data-apicmob-theme] :is(.el-switch.is-checked:not(.is-disabled) .el-switch__core,.el-pagination.is-background .el-pager li.active,.vxe-pager.is--background .vxe-pager--num-btn.is--active) {
-            background-image: var(--apic-enamel);
-            border-color: var(--apic-edge);
-            border-radius: var(--apic-control);
-        }
-        html[data-apicmob-theme] :is(.vxe-table--header-wrapper,.el-table th,.apicmob-gt-section__head,.apicmob-dialog .dlg-row-head,.adb-table th,.apu-table th) {
-            background-image: var(--apic-grain),linear-gradient(var(--apic-face),var(--apic-head)) !important;
-            box-shadow: inset 0 -1px var(--apic-edge),inset 0 -3px var(--apic-line);
-            color: var(--apic-ink) !important;
-        }
-        html[data-apicmob-theme] :is(.el-table,.vxe-table) { --vxe-table-border-color: var(--apic-line); }
-        html[data-apicmob-theme] :is(.el-table,.vxe-table) :is(.el-table__cell,.vxe-body--column) {
-            border-bottom-color: color-mix(in srgb,var(--apic-line) 55%,white);
-        }
-
-        /* Also covers the extension dialogs and body-mounted Element UI windows. */
-        html[data-apicmob-theme] :is(.el-dialog,.el-message-box,.el-drawer,.apicmob-dialog,.aat-modal,.adb-modal,.adb-prompt,.apu-modal) {
+        html[data-apicmob-theme] :is(.el-select-dropdown, .el-dropdown-menu, .el-picker-panel, .el-popover, .el-cascader__dropdown) {
+            border-color: var(--apic-line);
+            background-color: #ffffff;
             border-radius: var(--apic-radius);
-            box-shadow: 0 0 0 1px var(--apic-edge),0 0 0 3px var(--apic-metal),0 0 0 5px var(--apic-nav),0 18px 55px #0007;
+            box-shadow: 0 12px 32px -6px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .05), 0 0 0 1px color-mix(in srgb, var(--apic-line) 85%, transparent);
         }
-        html[data-apicmob-theme] :is(.el-dialog__header,.el-drawer__header,.el-message-box__header,.dlg-head,.apu-head,.aat-hd,.adb-head) {
-            background: var(--apic-frame),linear-gradient(color-mix(in srgb, var(--apic-face) 70%, transparent) 0 100%), var(--apic-panorama);
-            box-shadow: inset 0 -2px var(--apic-edge),inset 0 -4px var(--apic-metal);
+        html[data-apicmob-theme] :is(.el-switch.is-checked:not(.is-disabled) .el-switch__core, .el-pagination.is-background .el-pager li.active, .vxe-pager.is--background .vxe-pager--num-btn.is--active) {
+            background-image: var(--apic-enamel);
+            border-color: var(--apic-strong);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28);
         }
-        html[data-apicmob-theme] :is(.el-dialog__footer,.el-message-box__btns,.dlg-foot,.apu-foot,.aat-ft,.adb-foot) {
-            background: linear-gradient(0deg,var(--apic-head),var(--apic-face));
+        html[data-apicmob-theme] :is(.vxe-table--header-wrapper, .el-table th.el-table__cell, .el-table th, .apicmob-gt-section__head, .apicmob-dialog .dlg-row-head, .adb-table th, .apu-table th) {
+            background-image: linear-gradient(180deg, var(--apic-face) 0%, var(--apic-head) 100%) !important;
+            box-shadow: inset 0 1px 0 #ffffff, inset 0 -1px 0 var(--apic-line);
+            color: var(--apic-ink) !important;
         }
-        html[data-apicmob-theme]:is([data-apicmob-theme="frost"],[data-apicmob-theme="alliance"],[data-apicmob-theme="horde"])
-            :is(.vxe-table--header-wrapper,.el-table th,.apicmob-gt-section__head,.apicmob-dialog .dlg-row-head,.adb-table th,.apu-table th) {
-            background-image: var(--apic-grain), linear-gradient(var(--apic-nav),var(--apic-end)) !important;
-            box-shadow: inset 0 1px var(--apic-metal), inset 0 -2px var(--apic-edge), inset 0 -3px var(--apic-metal);
-            color: var(--apic-marker) !important;
+        html[data-apicmob-theme] :is(.el-table, .vxe-table) { --vxe-table-border-color: var(--apic-line); }
+        html[data-apicmob-theme] :is(.el-table, .vxe-table) :is(.el-table__cell, .vxe-body--column) {
+            border-bottom-color: color-mix(in srgb, var(--apic-line) 62%, #ffffff);
         }
-        html[data-apicmob-theme][data-apicmob-theme="ink"] .d2-layout-header-aside-group .d2-theme-container-aside {
-            background: var(--apic-frame), linear-gradient(var(--apic-nav) 36%,transparent 55%),
-                var(--apic-portrait) 60% bottom / auto 49% no-repeat, var(--apic-canvas) !important;
-            background-blend-mode: normal,normal,normal,normal,normal,multiply,normal !important;
+
+        /* Extension dialogs and body-mounted Element UI modals */
+        html[data-apicmob-theme] :is(.el-dialog, .el-message-box, .el-drawer, .apicmob-dialog, .aat-modal, .adb-modal, .adb-prompt, .apu-modal) {
+            border-radius: var(--apic-radius);
+            box-shadow: 0 24px 64px -12px rgba(15, 23, 42, .32), 0 6px 20px -4px rgba(15, 23, 42, .12), 0 0 0 1px color-mix(in srgb, var(--apic-edge) 38%, var(--apic-line));
+        }
+        html[data-apicmob-theme] :is(.el-dialog__header, .el-drawer__header, .el-message-box__header, .dlg-head, .apu-head, .aat-hd, .adb-head) {
+            border-radius: var(--apic-radius) var(--apic-radius) 0 0;
+            background: var(--apic-frame), linear-gradient(180deg, #ffffff 0%, var(--apic-face) 100%);
+            box-shadow: inset 0 2px 0 color-mix(in srgb, var(--apic-accent) 72%, var(--apic-metal)), inset 0 -1px 0 var(--apic-line);
+        }
+        html[data-apicmob-theme] :is(.el-dialog__footer, .el-message-box__btns, .dlg-foot, .apu-foot, .aat-ft, .adb-foot) {
+            border-radius: 0 0 var(--apic-radius) var(--apic-radius);
+            background: linear-gradient(180deg, var(--apic-face) 0%, color-mix(in srgb, var(--apic-head) 55%, #ffffff) 100%);
+            box-shadow: inset 0 1px 0 var(--apic-line);
+        }
+        @media(prefers-reduced-motion: reduce) {
+            html[data-apicmob-theme] * { transition: none !important; }
         }
         @media(max-width: 740px) {
-            html[data-apicmob-theme] .appic-header-right { background: var(--apic-face) !important; }
+            html[data-apicmob-theme] .appic-header-right { background: #ffffff !important; }
         }
     `;
 

@@ -762,6 +762,7 @@
         const INCLUDE_TYPE_KEY = 'apicmob-placement-bulk-upload-include-type';
         let button = null;
         let remedyButton = null;
+        let pendingPrompt = null;
         let running = false;
         let preserveResult = false;
         const featureEnabled = runtime && runtime.isEnabled ? runtime.isEnabled : () => true;
@@ -1038,6 +1039,51 @@
                 .apu-body { padding: 18px 20px; overflow: auto; }
                 .apu-close { border: 0; background: transparent; color: #909399; cursor: pointer; font-size: 22px; }
                 .apu-close:hover { color: #1677ff; }
+                .apu-prompt {
+                    --prompt-color: var(--apic-accent, #2563cf);
+                    --prompt-muted: var(--apic-muted, #657186);
+                    --prompt-wash: var(--apic-wash, #eff5ff);
+                    box-sizing: border-box; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+                    margin: auto; padding: 0; border: 0; border-radius: var(--apic-radius, 16px);
+                    background: #fff; color: var(--apic-ink, #18253a); overflow: auto;
+                    box-shadow: 0 24px 80px -16px #0f172a52, 0 4px 14px #0f172a0f;
+                    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                }
+                .apu-prompt::backdrop { background: rgba(15, 23, 42, .32); backdrop-filter: blur(3px); }
+                .apu-prompt-card { padding: 22px 24px; }
+                .apu-prompt-title, .apu-prompt-actions { display: flex; align-items: center; gap: 10px; }
+                .apu-prompt-title { font-size: 18px; font-weight: 600; }
+                .apu-prompt-icon, .apu-prompt-close {
+                    display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px;
+                    background: var(--prompt-wash); color: var(--prompt-color);
+                }
+                .apu-prompt-close {
+                    margin-left: auto; border: 0; background: transparent; color: var(--prompt-muted); cursor: pointer;
+                }
+                .apu-prompt-close:hover { background: #f1f5f9; color: #334155; }
+                .apu-prompt-stats {
+                    display: grid; grid-template-columns: 1fr 1fr; margin: 20px 0 16px; padding: 15px 0;
+                    background: var(--prompt-wash); border-radius: 10px; font-size: 13px; text-align: center;
+                }
+                .apu-prompt-stats div + div { border-left: 1px solid var(--apic-line, #d3e2fa); }
+                .apu-prompt-stats strong {
+                    display: block; margin-top: 3px; color: var(--prompt-color); font-size: 23px; line-height: 1.3;
+                    font-variant-numeric: tabular-nums;
+                }
+                .apu-prompt dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; margin: 0; }
+                .apu-prompt dt { color: var(--prompt-muted); }
+                .apu-prompt dd { margin: 0; font-weight: 500; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+                .apu-prompt-note { margin: 16px 0 0; color: var(--prompt-muted); overflow-wrap: anywhere; }
+                .apu-prompt dl + .apu-prompt-note { font-size: 13px; }
+                .apu-prompt-actions { justify-content: flex-end; margin-top: 22px; }
+                .apu-prompt-actions .el-button { margin: 0; padding: 10px 18px; border-radius: 8px; font-size: 14px; }
+                .apu-prompt-actions .el-button--primary { background: var(--prompt-color); border-color: var(--prompt-color); color: white; }
+                .apu-prompt-actions .el-button--primary:hover { filter: brightness(.94); }
+                .apu-prompt button:focus-visible { outline: 2px solid var(--prompt-color); outline-offset: 2px; }
+                @media (prefers-reduced-motion: no-preference) {
+                    .apu-prompt[open] { animation: apu-prompt-in .16s ease-out; }
+                    @keyframes apu-prompt-in { from { opacity: 0; transform: translateY(6px); } }
+                }
                 .apu-grid { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.4fr); gap: 14px; }
                 .apu-field label { display: block; margin-bottom: 6px; color: #606266; font-weight: 600; }
                 .apu-input {
@@ -1147,6 +1193,57 @@
             buttonElement.innerHTML = `<span>${esc(label)}</span>`;
             buttonElement.addEventListener('click', onClick);
             return buttonElement;
+        }
+
+        function showPrompt({ title, note, stats, details, confirmText, icon = 'info' }) {
+            injectStyle();
+            const dialog = win.document.createElement('dialog');
+            dialog.className = 'apu-prompt';
+            dialog.setAttribute('role', 'alertdialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.setAttribute('aria-labelledby', 'apu-prompt-title');
+            dialog.setAttribute('aria-describedby', 'apu-prompt-body');
+            const paths = {
+                info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+                remedy: '<path d="M3 7h9m6 0h3M3 17h3m6 0h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/>',
+                upload: '<path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>'
+            };
+            const svg = path => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+            dialog.innerHTML = `<div class="apu-prompt-card">
+                <div class="apu-prompt-title">
+                    <span class="apu-prompt-icon">${svg(paths[icon])}</span>
+                    <span id="apu-prompt-title">${esc(title)}</span>
+                    <button class="apu-prompt-close" type="button" aria-label="关闭">${svg('<path d="m6 6 12 12M18 6 6 18"/>')}</button>
+                </div>
+                <div id="apu-prompt-body">
+                    ${stats ? `<div class="apu-prompt-stats">${stats.map(([label, value]) =>
+                        `<div>${esc(label)}<strong>${esc(value)}</strong></div>`).join('')}</div>` : ''}
+                    ${details ? `<dl>${details.map(([label, value]) =>
+                        `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>` : ''}
+                    <p class="apu-prompt-note">${esc(note)}</p>
+                </div>
+                <div class="apu-prompt-actions"></div>
+            </div>`;
+            const actions = dialog.querySelector('.apu-prompt-actions');
+            const cancel = () => dialog.close();
+            dialog.querySelector('.apu-prompt-close').addEventListener('click', cancel);
+            dialog.addEventListener('click', event => {
+                if (event.target === dialog) cancel();
+            });
+            if (confirmText) actions.appendChild(elementButton('返回修改', 'el-button--default', cancel));
+            actions.appendChild(elementButton(confirmText || '知道了', 'el-button--primary', () => dialog.close('ok')));
+            actions.firstElementChild.autofocus = true;
+            return new Promise(resolve => {
+                dialog.addEventListener('close', () => {
+                    pendingPrompt = null;
+                    dialog.remove();
+                    resolve(dialog.returnValue === 'ok');
+                }, { once: true });
+                pendingPrompt = { dialog, hash: win.location.hash };
+                win.document.body.appendChild(dialog);
+                dialog.showModal();
+            });
         }
 
         function downloadTemplate() {
@@ -1601,9 +1698,18 @@
                     if (!featureEnabled()) {
                         return;
                     }
-                    if (!win.confirm(`将在应用「${context.app.name}」创建、启用并同步 ${ready.length} 个广告位${autoDsp ? '，并添加 DSP 联盟位置' : ''}，是否继续？`)) {
+                    setMessage('请确认本次创建的广告位信息。', false);
+                    const confirmed = await showPrompt({
+                        title: '确认批量上传', icon: 'upload', confirmText: '确认创建',
+                        stats: [['待创建广告位', `${ready.length} 个`], ['添加 DSP 联盟位置', autoDsp ? '是' : '否']],
+                        details: [['当前应用', context.app.name], ['上传文件', state.fileName]],
+                        note: '创建后将自动启用并同步这些广告位。'
+                    });
+                    if (!confirmed) {
+                        setMessage('已取消，未创建广告位。', false);
                         return;
                     }
+                    if (!featureEnabled() || !context.inScope()) throw new Error('页面或应用已切换，请重新打开批量上传');
 
                     preserveResult = true;
                     setMessage('正在顺序创建广告位，每条创建前会检查同名记录，请不要关闭页面。', false);
@@ -1700,12 +1806,13 @@
                         templateButton.disabled = false;
                     }
                     refreshExecuteButton();
+                    if (!preserveResult && !executeButton.disabled) executeButton.focus({ preventScroll: true });
                 }
             }
         }
 
-        function openRemedyModal(ui, context, rows, inScope) {
-            const { app, publisherId, table } = context;
+        function openRemedyModal(ui, context, rows) {
+            const { app, publisherId, table, inScope } = context;
             const closeButton = elementButton('关闭', 'el-button--default', () => closeModal(false));
             const scope = `<div class="apu-remedy-scope"><strong>${esc(app.name)}</strong>
                 <span>应用 ID ${esc(app.id)}</span><span>非内部私有位置 ${rows.length} 个</span></div>`;
@@ -1813,10 +1920,19 @@
                     const fresh = await listPlacements(publisherId, app.id);
                     const targets = remedyTargets(fresh, publisherId, app.id, selected);
                     if (!featureEnabled() || !inScope()) throw new Error('页面或应用已切换，请重新打开批量修正');
-                    if (!win.confirm(`为「${app.name}」的 ${targets.length} 个位置新增 ${preview.remedy / 10}% 修正计划？\n确认后立即开始，至 ${expiry.value.replace('T', ' ')} 到期。已有计划会保留。`)) {
+                    setMessage('请确认本次修正的位置和生效时间。');
+                    const confirmed = await showPrompt({
+                        title: '确认批量修正', icon: 'remedy', confirmText: '确认生效',
+                        stats: [['选中位置', `${targets.length} 个`], ['修正比例', `${preview.remedy / 10}%`]],
+                        details: [['当前应用', app.name], ['起始时间', '确认后立即开始'],
+                            ['到期时间', expiry.value.replace('T', ' ')]],
+                        note: '本次将新增修正计划，保留已有计划。'
+                    });
+                    if (!confirmed) {
                         setMessage('已取消，未提交修正计划。');
                         return;
                     }
+                    if (!featureEnabled() || !inScope()) throw new Error('页面或应用已切换，请重新打开批量修正');
                     const plan = buildRemedyPlan(percent.value, expiry.value);
                     preserveResult = true;
                     start.textContent = new Date(Number(plan.valid_from) * 1000).toLocaleString('zh-CN', { hour12: false });
@@ -1841,12 +1957,13 @@
                     running = false;
                     setLocked(preserveResult);
                     if (preserveResult) submit.remove();
+                    else submit.focus({ preventScroll: true });
                 }
             }
         }
 
         async function startFlow(remedy) {
-            if (running || !featureEnabled()) {
+            if (running || pendingPrompt || !featureEnabled()) {
                 return;
             }
             const placement = findPlacementTable();
@@ -1856,7 +1973,10 @@
             }
             const selection = readSelectedApp(placement.table);
             if ((!selection.id && selection.id !== 0) && !selection.name) {
-                throw new Error('请先在广告位列表的“应用”筛选器中选择一个应用。');
+                return showPrompt({
+                    title: '请先选择应用',
+                    note: `在列表上方选好「应用」，再点击「${remedy ? '批量修正' : '批量上传'}」。`
+                });
             }
 
             const loading = createModal(remedy ? 'SDK 广告位批量修正' : 'SDK 广告位批量上传');
@@ -1873,29 +1993,27 @@
                 if (!app || isBlank(app.id)) {
                     throw new Error('无法唯一确定当前选中的应用，请清空应用筛选后重新选择。');
                 }
-                const context = { publisherId: query.id, app, table: placement.table };
+                const inScope = () => isTargetPage() && routeQuery().id === query.id && isVisible(placement.table)
+                    && resolveSelectedApp(readSelectedApp(placement.table), apps) === app;
+                const context = { publisherId: query.id, app, table: placement.table, inScope };
                 if (remedy) {
-                    const inScope = () => isTargetPage() && routeQuery().id === query.id && isVisible(placement.table)
-                        && resolveSelectedApp(readSelectedApp(placement.table), apps) === app;
                     const rows = await listPlacements(query.id, app.id);
                     if (!loading.mask.isConnected || !featureEnabled()) return;
                     if (!inScope()) throw new Error('页面或应用已切换，请重新打开批量修正');
-                    openRemedyModal(loading, context, remedyTargets(rows, query.id, app.id), inScope);
+                    openRemedyModal(loading, context, remedyTargets(rows, query.id, app.id));
                 } else {
                     openImportModal({ ...context, typeList: listOf(typeBody) });
                 }
             } catch (error) {
-                loading.body.innerHTML = `<div class="apu-error">${esc(error.message)}</div>`;
-                loading.footer.appendChild(elementButton('关闭', 'el-button--default', () => closeModal(false)));
+                if (!loading.mask.isConnected || !featureEnabled()) return;
+                closeModal(false);
+                throw error;
             }
         }
 
         function bulkButton(label, id, remedy) {
             const entry = elementButton(label, 'el-button--primary', () => {
-                startFlow(remedy).catch(error => {
-                    console.error(`[广告位${label}]`, error);
-                    win.alert(`[广告位${label}] ` + error.message);
-                });
+                startFlow(remedy).catch(error => showPrompt({ title: '无法打开' + label, note: error.message }));
             });
             entry.id = id;
             return entry;
@@ -1927,6 +2045,9 @@
 
         function tick() {
             ensureButton();
+            if (pendingPrompt && (!featureEnabled() || pendingPrompt.hash !== win.location.hash)) {
+                pendingPrompt.dialog.close();
+            }
             if (!featureEnabled() && !running && !preserveResult) {
                 closeModal(false);
             }

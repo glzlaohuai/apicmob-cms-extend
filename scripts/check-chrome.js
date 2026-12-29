@@ -40,9 +40,16 @@ async function checkPlacementRemedy(context) {
     await page.goto('https://cms.apicmob.com/#/ssp/media-details?id=pub&interface=sdk');
     await page.evaluate(() => { document.cookie = 'appic_cms_main_version=fixture'; });
     await page.setContent(`<div class="appic-sp-show-row">
-        <div class="appic-table-toolbar"><span>应用</span><div><input value="示例应用"></div><button>新增</button></div>
+        <div class="appic-table-toolbar"><span>应用</span><div><input></div><button>新增</button></div>
         广告位名称 结算模式</div>`);
-    await page.getByRole('button', { name: '批量修正' }).click();
+    const entry = page.getByRole('button', { name: '批量修正' });
+    const prompt = page.getByRole('alertdialog');
+    await entry.click();
+    await prompt.getByText('请先选择应用').waitFor();
+    await prompt.getByRole('button', { name: '知道了' }).click();
+    await prompt.waitFor({ state: 'detached' });
+    await page.locator('.appic-table-toolbar input').fill('示例应用');
+    await entry.click();
     const all = page.getByRole('checkbox', { name: '全选位置' });
     await all.waitFor();
     const checked = page.locator('.apu-remedy-list tbody input:checked');
@@ -54,12 +61,22 @@ async function checkPlacementRemedy(context) {
     await page.locator('#apu-remedy-percent').fill('-12.5');
     await page.locator('#apu-remedy-expiry').fill('2099-01-01T23:59:59');
     const submit = page.getByRole('button', { name: '批量设置生效' });
-    page.once('dialog', dialog => dialog.dismiss());
     await submit.click();
+    await prompt.getByText('确认批量修正').waitFor();
+    for (const text of ['示例应用', '2 个', '-12.5%', '2099-01-01 23:59:59']) {
+        await prompt.getByText(text, { exact: true }).waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await prompt.waitFor({ state: 'detached' });
+    assert.equal(await checked.count(), 2);
+    assert.equal(await page.locator('#apu-remedy-percent').inputValue(), '-12.5');
+    await submit.click();
+    await prompt.getByRole('button', { name: '返回修改' }).click();
+    await prompt.waitFor({ state: 'detached' });
     await page.getByText(/已取消，未提交/).waitFor();
     assert.equal(writes.length, 0);
-    page.once('dialog', dialog => dialog.accept());
     await submit.click();
+    await prompt.getByRole('button', { name: '确认生效' }).click();
     await page.getByText(/已生效 2 个/).waitFor();
     assert.deepEqual(writes.map(w => w.publisher_placement_id), ['p0', 'p3']);
     assert.equal(writes[0].valid_from, writes[1].valid_from);

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.13.0
-// @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量、模组渠道命名与批量设置模组、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
+// @version      1.14.0
+// @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传与修正、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量、模组渠道命名与批量设置模组、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
 // @downloadURL  https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions(themes, createGallery) {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.13.0';
+    const VERSION = '1.14.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -30,7 +30,7 @@ function createCmsExtensions(themes, createGallery) {
         Object.freeze({ id: 'sessionGuard', name: '登录态临时保护', location: '全站 / 自动退出前复核登录状态', icon: 'shield-check' }),
         Object.freeze({ id: 'reportBack', name: '动态报表返回按钮', location: '数据统计 / 动态报表详情', icon: 'arrow-left' }),
         Object.freeze({ id: 'moduleTemplate', name: '模组配置套用模板', location: '系统管理 / 模组配置编辑', icon: 'layers' }),
-        Object.freeze({ id: 'placementBulk', name: 'SDK 广告位批量上传', location: 'SSP / 媒体详情 / SDK 广告位', icon: 'upload' }),
+        Object.freeze({ id: 'placementBulk', name: 'SDK 广告位批量上传与修正', location: 'SSP / 媒体详情 / SDK 广告位', icon: 'upload' }),
         Object.freeze({ id: 'sdkOverviewLayout', name: 'SDK 配置总览布局', location: 'SDK / 配置管理 / 配置总览', icon: 'layers' }),
         Object.freeze({ id: 'integrationControl', name: '集成渠道控量展示', location: 'SDK / 集成 / 集成概览', icon: 'settings' }),
         Object.freeze({ id: 'integrationNaming', name: '集成模组渠道命名', location: 'SDK / 集成 / 集成详情', icon: 'layers' }),
@@ -3770,6 +3770,105 @@ function createPlacementBulkUpload() {
         return body && Array.isArray(body.data) ? body.data : [];
     }
 
+    async function readSspPages(fetchPage, label) {
+        const rows = [];
+        const seen = new Set();
+        let total;
+        for (let page = 1; page <= 100; page += 1) {
+            const body = await fetchPage({ page, size: 100 });
+            const list = [body.result?.list, body.result, body.data?.list, body.data].find(Array.isArray);
+            if (!list) throw new Error(`${label}列表格式异常`);
+            const count = body.count ?? body.result?.count ?? body.data?.count;
+            if (count != null) {
+                if (isBlank(count) || !Number.isSafeInteger(Number(count)) || Number(count) < 0
+                    || (total !== undefined && total !== Number(count))) {
+                    throw new Error(`${label}列表总数异常或已变化，请重新读取`);
+                }
+                total = Number(count);
+            }
+            for (const row of list) {
+                if (isBlank(row?.id) || seen.has(String(row.id))) {
+                    throw new Error(`${label}列表存在空 ID 或重复分页，请重新读取`);
+                }
+                seen.add(String(row.id));
+                rows.push(row);
+            }
+            if (total === undefined ? list.length < 100 : rows.length === total) return rows;
+            if (!list.length || rows.length > total) throw new Error(`${label}列表未读取完整或总数不符`);
+        }
+        throw new Error(`${label}列表超过读取上限`);
+    }
+
+    function remedyTargets(rows, publisherId, appId, selected) {
+        if (isBlank(publisherId) || isBlank(appId) || rows.some(row =>
+            String(row.publisher_id) !== String(publisherId) || String(row.publisher_app_id) !== String(appId))) {
+            throw new Error('广告位归属与当前媒体或应用不符，请重新读取');
+        }
+        const available = rows.filter(row => row.private === 0 || row.private === '0');
+        if (!selected) return available;
+        const byId = new Map(available.map(row => [String(row.id), row]));
+        return selected.map(previous => {
+            const row = byId.get(String(previous.id));
+            if (!row || row.name !== previous.name || row.placement_id !== previous.placement_id) {
+                throw new Error(`「${previous.name}」的广告位信息或私有状态已变化，请重新打开批量修正`);
+            }
+            return row;
+        });
+    }
+
+    function buildRemedyPlan(percent, expiry, now = Date.now()) {
+        const value = cleanText(percent);
+        if (!/^-?(?:\d+(?:\.\d)?|\.\d)$/.test(value) || Number(value) < -100 || Number(value) > 500) {
+            throw new Error('修正比例须在 -100% 到 500% 之间，最多一位小数');
+        }
+        const start = Math.floor(now / 1000);
+        const end = new Date(expiry).getTime() / 1000;
+        if (!Number.isSafeInteger(end) || end <= start) throw new Error('请选择晚于当前时间的到期时间');
+        // The native drawer sends tenths of a percent and Unix seconds as strings for both dates.
+        return { remedy: Math.round(Number(value) * 10), valid_from: String(start), valid_to: String(end) };
+    }
+
+    async function executeRemedyBatch(rows, plan, api, onStatus = () => {}, inScope = () => true) {
+        const results = [];
+        let stopped = '';
+        for (const row of rows) {
+            if (!stopped && !inScope()) stopped = '当前媒体或应用已切换';
+            if (!stopped && Date.now() >= Number(plan.valid_to) * 1000) stopped = '已过到期时间';
+            let result;
+            if (stopped) {
+                result = { status: 'skipped', text: '未提交，' + stopped };
+            } else {
+                onStatus(row, { status: 'running', text: '正在提交' });
+                let submitted = false;
+                try {
+                    await api.addRemedy({ publisher_placement_id: row.id, ...plan });
+                    submitted = true;
+                    onStatus(row, { status: 'running', text: '正在核对' });
+                    const records = await readSspPages(params => api.remedyIndex({
+                        publisher_placement_id: row.id, ...params
+                    }), '修正计划');
+                    const match = records.find(item =>
+                        String(item.publisher_placement_id) === String(row.id)
+                        && String(item.remedy) === String(plan.remedy)
+                        && String(item.valid_from) === plan.valid_from && String(item.valid_to) === plan.valid_to);
+                    if (!match) throw new Error('未查到本次提交的修正计划');
+                    result = match.is_valid === true
+                        ? { status: 'active', text: '已生效' }
+                        : { status: 'saved', text: match.is_valid === false ? '已保存，未生效' : '已保存，生效状态未知' };
+                } catch (error) {
+                    if (error.auth) stopped = '登录态已失效';
+                    const reason = error.detail || error.message;
+                    result = !submitted && error.rejected
+                        ? { status: 'failed', text: '失败，' + reason }
+                        : { status: 'unknown', text: '需核对，' + reason };
+                }
+            }
+            results.push(result);
+            onStatus(row, result);
+        }
+        return results;
+    }
+
     function readAutoDsp(win) {
         try {
             return win.localStorage.getItem(AUTO_DSP_KEY) !== 'false';
@@ -3916,11 +4015,13 @@ function createPlacementBulkUpload() {
         };
         const ROUTE_PATH = '/ssp/media-details';
         const BTN_ID = 'apicmob-placement-bulk-upload-btn';
+        const REMEDY_BTN_ID = 'apicmob-placement-bulk-remedy-btn';
         const MODAL_ID = 'apicmob-placement-bulk-upload-modal';
         const STYLE_ID = 'apicmob-placement-bulk-upload-style';
         const INCLUDE_PREFIX_KEY = 'apicmob-placement-bulk-upload-include-prefix';
         const INCLUDE_TYPE_KEY = 'apicmob-placement-bulk-upload-include-type';
         let button = null;
+        let remedyButton = null;
         let running = false;
         let preserveResult = false;
         const featureEnabled = runtime && runtime.isEnabled ? runtime.isEnabled : () => true;
@@ -3988,7 +4089,9 @@ function createPlacementBulkUpload() {
                 body: opts.data === undefined ? undefined : JSON.stringify(opts.data)
             });
             if (response.ok === false) {
-                throw new Error(`${path} 请求失败（HTTP ${response.status}）`);
+                throw Object.assign(new Error(`${path} 请求失败（HTTP ${response.status}）`), {
+                    auth: response.status === 401
+                });
             }
 
             let body;
@@ -3998,11 +4101,11 @@ function createPlacementBulkUpload() {
                 throw new Error(`${path} 返回的不是合法 JSON（HTTP ${response.status}）`);
             }
             const code = body && body.code;
-            if (code === 401) {
-                throw new Error('登录态或 CMS 版本号失效（code 401），请重新登录 CMS 后重试。');
-            }
             if (code !== 200 && code !== 0) {
-                throw new Error(`${path} 失败：${(body && (body.msg || body.message)) || `code=${code}`}`);
+                const detail = body?.msg || body?.message;
+                const message = code === 401 ? '登录态或 CMS 版本号失效（code 401），请重新登录 CMS 后重试。'
+                    : `${path} 失败：${detail || `code=${code}`}`;
+                throw Object.assign(new Error(message), { auth: code === 401, rejected: code != null, detail });
             }
             return body;
         }
@@ -4016,6 +4119,8 @@ function createPlacementBulkUpload() {
                 params: { publisher_id: publisherId }
             }),
             placementIndex: (params) => request('/cms2/ssp/publisher/placement/index', { params }),
+            remedyIndex: (params) => request('/cms2/ssp/publisher/placement/remedy/index', { params }),
+            addRemedy: (data) => request('/cms2/ssp/publisher/placement/remedy/add', { data }),
             addPlacement: (data) => request('/cms2/ssp/publisher/placement/add', { data }),
             setSettlementMode: (data) => request('/cms2/ssp/publisher/placement/setSettlementMode', { data }),
             addSettlement: (data) => request('/cms2/ssp/publisher/placement/settlement/add', { data }),
@@ -4107,7 +4212,8 @@ function createPlacementBulkUpload() {
         }
 
         function findVueSelection(root) {
-            const nodes = [root].concat(Array.from(root ? root.querySelectorAll('*') : []));
+            if (!root) return null;
+            const nodes = [root].concat(Array.from(root.querySelectorAll('*')));
             const seen = new Set();
             for (let index = 0; index < nodes.length; index += 1) {
                 let vm = nodes[index].__vue__;
@@ -4154,35 +4260,13 @@ function createPlacementBulkUpload() {
         }
 
         async function listPlacements(publisherId, appId, keyword) {
-            const output = [];
-            for (let page = 1; page <= 100; page += 1) {
-                const body = await api.placementIndex({
-                    publisher_id: publisherId,
-                    publisher_app_id: appId,
-                    page: page,
-                    size: 100,
-                    keyword: keyword || ''
-                });
-                const list = [body.result && body.result.list, body.result, body.data && body.data.list, body.data]
-                    .find(Array.isArray);
-                if (!list || list.some((item) => !item || typeof item.name !== 'string')) {
-                    throw new Error('广告位列表数据格式异常，无法检查同名广告位');
-                }
-                output.push(...list);
-                const rawCount = [body.count, body.result && body.result.count, body.data && body.data.count]
-                    .find((value) => value != null && value !== '' && Number.isFinite(Number(value)));
-                const count = rawCount === undefined ? NaN : Number(rawCount);
-                if (!list.length) {
-                    if (Number.isFinite(count) && output.length < count) {
-                        throw new Error('广告位列表未读取完整，无法检查同名广告位');
-                    }
-                    return output;
-                }
-                if (Number.isFinite(count) ? output.length >= count : list.length < 100) {
-                    return output;
-                }
+            const rows = await readSspPages(params => api.placementIndex({
+                publisher_id: publisherId, publisher_app_id: appId, keyword: keyword || '', ...params
+            }), '广告位');
+            if (rows.some(item => typeof item.name !== 'string')) {
+                throw new Error('广告位列表数据格式异常，缺少广告位名称');
             }
-            throw new Error('广告位列表超过读取上限，无法检查同名广告位');
+            return rows;
         }
 
         function injectStyle() {
@@ -4256,8 +4340,23 @@ function createPlacementBulkUpload() {
                 .apu-status-skipped { color: #909399; }
                 .apu-status-invalid, .apu-status-conflict, .apu-status-failed, .apu-status-partial { color: #f56c6c; }
                 .apu-reason { margin-top: 2px; color: #909399; font-size: 12px; overflow-wrap: anywhere; }
+                .apu-remedy-scope { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 16px; overflow-wrap: anywhere; }
+                .apu-remedy-scope strong { font-size: 16px; }
+                .apu-remedy-scope span, .apu-remedy-count { color: #606266; }
+                .apu-remedy-count { margin-right: auto; }
+                .apu-remedy-fields { display: grid; grid-template-columns: 1fr 1.45fr 1fr; gap: 16px; }
+                .apu-remedy-fields .apu-input { min-width: 0; }
+                .apu-remedy-start { display: block; line-height: 36px; }
+                .apu-remedy-list { max-height: 46vh; }
+                .apu-remedy-list .apu-table { min-width: 790px; }
+                .apu-remedy-list td { vertical-align: middle; overflow-wrap: anywhere; }
+                .apu-remedy-list th:first-child, .apu-remedy-list td:first-child { width: 46px; text-align: center; }
+                .apu-remedy-list input { margin: 0; accent-color: #1677ff; cursor: pointer; }
+                .apu-remedy-list tr:hover { background: #f5f7fa; }
+                .apu-remedy-list .apu-status-active { color: #17875a; }
+                .apu-remedy-list .apu-status-saved, .apu-remedy-list .apu-status-unknown { color: #b76800; }
                 @media (max-width: 760px) {
-                    .apu-grid { grid-template-columns: 1fr; }
+                    .apu-grid, .apu-remedy-fields { grid-template-columns: 1fr; }
                 }
             `;
             (win.document.head || win.document.documentElement).appendChild(style);
@@ -4865,7 +4964,148 @@ function createPlacementBulkUpload() {
             }
         }
 
-        async function startFlow() {
+        function openRemedyModal(ui, context, rows, inScope) {
+            const { app, publisherId, table } = context;
+            const closeButton = elementButton('关闭', 'el-button--default', () => closeModal(false));
+            const scope = `<div class="apu-remedy-scope"><strong>${esc(app.name)}</strong>
+                <span>应用 ID ${esc(app.id)}</span><span>非内部私有位置 ${rows.length} 个</span></div>`;
+            if (!rows.length) {
+                ui.body.innerHTML = scope + '<div class="apu-summary">当前应用没有可修正的非内部私有位置。</div>';
+                ui.footer.appendChild(closeButton);
+                return;
+            }
+            ui.body.innerHTML = scope + `
+                <div class="apu-remedy-fields">
+                    <div class="apu-field">
+                        <label for="apu-remedy-percent">修正比例（%）</label>
+                        <input class="apu-input" id="apu-remedy-percent" type="number" min="-100" max="500"
+                            step="0.1" placeholder="-100 至 500，最多一位小数" required>
+                    </div>
+                    <div class="apu-field">
+                        <label for="apu-remedy-expiry">到期时间（本地时间）</label>
+                        <input class="apu-input" id="apu-remedy-expiry" type="datetime-local" step="1" required>
+                    </div>
+                    <div class="apu-field">
+                        <label>起始时间</label>
+                        <span class="apu-remedy-start">确认提交时的当前时间</span>
+                    </div>
+                </div>
+                <div role="status" class="apu-tip">为勾选的位置新增修正计划，保留已有计划。</div>
+                <div class="apu-table-wrap apu-remedy-list">
+                    <table class="apu-table">
+                        <thead><tr>
+                            <th><input type="checkbox" aria-label="全选位置" checked></th>
+                            <th class="apu-col-name">广告位名称 / 位置 ID</th>
+                            <th class="apu-col-type">广告类型</th>
+                            <th style="width:90px">状态</th>
+                            <th class="apu-col-type">原修正比例</th>
+                            <th>处理结果</th>
+                        </tr></thead>
+                        <tbody>${rows.map(row => {
+                            const percent = row.remedy?.[0]?.remedy;
+                            const status = { active: '启用', suspend: '暂停' }[row.status] || row.status;
+                            return `<tr>
+                                <td><input type="checkbox" aria-label="${esc(row.name)}" checked></td>
+                                <td>${esc(row.name)}<div class="apu-reason">${esc(row.placement_id)}</div></td>
+                                <td>${esc(row.placement_type_name || row.placement_type_type || row.type || '—')}</td>
+                                <td>${esc(status || '—')}</td>
+                                <td>${!isBlank(percent) && Number.isFinite(Number(percent)) ? percent / 10 + '%' : '—'}</td>
+                                <td class="apu-status-skipped">待提交</td>
+                            </tr>`;
+                        }).join('')}</tbody>
+                    </table>
+                </div>`;
+
+            const percent = ui.body.querySelector('#apu-remedy-percent');
+            const expiry = ui.body.querySelector('#apu-remedy-expiry');
+            const start = ui.body.querySelector('.apu-remedy-start');
+            const message = ui.body.querySelector('[role="status"]');
+            const all = ui.body.querySelector('thead input');
+            const checks = Array.from(ui.body.querySelectorAll('tbody input'));
+            const statusCell = input => input.closest('tr').lastElementChild;
+            const cells = new Map(rows.map((row, i) => [String(row.id), statusCell(checks[i])]));
+            const count = win.document.createElement('span');
+            count.className = 'apu-remedy-count';
+            const submit = elementButton('批量设置生效', 'el-button--primary', execute);
+            ui.footer.append(count, closeButton, submit);
+
+            function setMessage(text, error) {
+                message.className = error ? 'apu-error' : 'apu-tip';
+                message.textContent = text;
+            }
+
+            function refreshSelection() {
+                const selected = checks.filter(input => input.checked).length;
+                all.checked = selected === rows.length;
+                all.indeterminate = selected > 0 && !all.checked;
+                count.textContent = `已选 ${selected} / ${rows.length} 个位置`;
+                submit.disabled = running || preserveResult || !selected || !percent.value || !expiry.value;
+            }
+
+            function setLocked(locked) {
+                for (const input of [percent, expiry, all, ...checks]) input.disabled = locked;
+                closeButton.disabled = ui.close.disabled = running;
+                refreshSelection();
+            }
+
+            ui.body.addEventListener('input', event => {
+                if (event.target.type === 'checkbox') {
+                    const changed = event.target === all ? checks : [event.target];
+                    for (const input of changed) {
+                        input.checked = event.target.checked;
+                        statusCell(input).textContent = input.checked ? '待提交' : '未选择';
+                    }
+                }
+                refreshSelection();
+            });
+            refreshSelection();
+            percent.focus();
+
+            async function execute() {
+                if (running || submit.disabled || !featureEnabled() || preserveResult) return;
+                const selected = rows.filter((row, i) => checks[i].checked);
+                if (!selected.length) return;
+                running = true;
+                setLocked(true);
+                try {
+                    const preview = buildRemedyPlan(percent.value, expiry.value);
+                    setMessage('正在重新核对广告位归属和私有状态…');
+                    const fresh = await listPlacements(publisherId, app.id);
+                    const targets = remedyTargets(fresh, publisherId, app.id, selected);
+                    if (!featureEnabled() || !inScope()) throw new Error('页面或应用已切换，请重新打开批量修正');
+                    if (!win.confirm(`为「${app.name}」的 ${targets.length} 个位置新增 ${preview.remedy / 10}% 修正计划？\n确认后立即开始，至 ${expiry.value.replace('T', ' ')} 到期。已有计划会保留。`)) {
+                        setMessage('已取消，未提交修正计划。');
+                        return;
+                    }
+                    const plan = buildRemedyPlan(percent.value, expiry.value);
+                    preserveResult = true;
+                    start.textContent = new Date(Number(plan.valid_from) * 1000).toLocaleString('zh-CN', { hour12: false });
+                    let completed = 0;
+                    const results = await executeRemedyBatch(targets, plan, api, (row, result) => {
+                        const cell = cells.get(String(row.id));
+                        cell.className = 'apu-status-' + result.status;
+                        cell.textContent = result.text;
+                        if (result.status !== 'running') completed += 1;
+                        setMessage(`已处理 ${completed} / ${targets.length} 个位置，请勿关闭页面。`);
+                    }, inScope);
+                    const totals = { active: '已生效', saved: '已保存但未确认生效', failed: '失败', unknown: '需核对', skipped: '未提交' };
+                    const summary = Object.entries(totals).map(([status, label]) => {
+                        const n = results.filter(result => result.status === status).length;
+                        return n ? `${label} ${n} 个` : '';
+                    }).filter(Boolean).join('，');
+                    setMessage(`处理完成，${summary}。`, results.some(result => result.status !== 'active'));
+                    if (inScope()) triggerNativeQuery(table);
+                } catch (error) {
+                    setMessage(error.message, true);
+                } finally {
+                    running = false;
+                    setLocked(preserveResult);
+                    if (preserveResult) submit.remove();
+                }
+            }
+        }
+
+        async function startFlow(remedy) {
             if (running || !featureEnabled()) {
                 return;
             }
@@ -4879,34 +5119,52 @@ function createPlacementBulkUpload() {
                 throw new Error('请先在广告位列表的“应用”筛选器中选择一个应用。');
             }
 
-            const loading = createModal('SDK 广告位批量上传');
-            loading.body.innerHTML = '<div class="apu-tip">正在读取选中应用和广告类型…</div>';
+            const loading = createModal(remedy ? 'SDK 广告位批量修正' : 'SDK 广告位批量上传');
+            loading.body.innerHTML = remedy ? '<div class="apu-tip">正在读取选中应用的全部广告位…</div>'
+                : '<div class="apu-tip">正在读取选中应用和广告类型…</div>';
             try {
                 const [appBody, typeBody] = await Promise.all([
                     api.appAll(query.id),
-                    api.typeAll(query.id)
+                    remedy ? null : api.typeAll(query.id)
                 ]);
-                const app = resolveSelectedApp(selection, listOf(appBody));
-                if (!app) {
+                if (!loading.mask.isConnected || !featureEnabled()) return;
+                const apps = listOf(appBody);
+                const app = resolveSelectedApp(selection, apps);
+                if (!app || isBlank(app.id)) {
                     throw new Error('无法唯一确定当前选中的应用，请清空应用筛选后重新选择。');
                 }
-                openImportModal({
-                    publisherId: query.id,
-                    app: app,
-                    typeList: listOf(typeBody),
-                    table: placement.table
-                });
+                const context = { publisherId: query.id, app, table: placement.table };
+                if (remedy) {
+                    const inScope = () => isTargetPage() && routeQuery().id === query.id && isVisible(placement.table)
+                        && resolveSelectedApp(readSelectedApp(placement.table), apps) === app;
+                    const rows = await listPlacements(query.id, app.id);
+                    if (!loading.mask.isConnected || !featureEnabled()) return;
+                    if (!inScope()) throw new Error('页面或应用已切换，请重新打开批量修正');
+                    openRemedyModal(loading, context, remedyTargets(rows, query.id, app.id), inScope);
+                } else {
+                    openImportModal({ ...context, typeList: listOf(typeBody) });
+                }
             } catch (error) {
                 loading.body.innerHTML = `<div class="apu-error">${esc(error.message)}</div>`;
                 loading.footer.appendChild(elementButton('关闭', 'el-button--default', () => closeModal(false)));
             }
         }
 
+        function bulkButton(label, id, remedy) {
+            const entry = elementButton(label, 'el-button--primary', () => {
+                startFlow(remedy).catch(error => {
+                    console.error(`[广告位${label}]`, error);
+                    win.alert(`[广告位${label}] ` + error.message);
+                });
+            });
+            entry.id = id;
+            return entry;
+        }
+
         function ensureButton() {
             if (!featureEnabled() || !isTargetPage()) {
-                if (button && button.parentElement) {
-                    button.remove();
-                }
+                button?.remove();
+                remedyButton?.remove();
                 return;
             }
             const placement = findPlacementTable();
@@ -4914,18 +5172,16 @@ function createPlacementBulkUpload() {
                 return;
             }
             if (!button) {
-                button = elementButton('批量上传', 'el-button--primary', () => {
-                    startFlow().catch((error) => {
-                        console.error('[广告位批量上传]', error);
-                        win.alert('[广告位批量上传] ' + error.message);
-                    });
-                });
-                button.id = BTN_ID;
+                button = bulkButton('批量上传', BTN_ID, false);
+                remedyButton = bulkButton('批量修正', REMEDY_BTN_ID, true);
             }
             if (placement.addButton && button.parentElement !== placement.addButton.parentElement) {
                 placement.addButton.insertAdjacentElement('afterend', button);
             } else if (!placement.addButton && button.parentElement !== placement.actionHost) {
                 placement.actionHost.appendChild(button);
+            }
+            if (button.nextElementSibling !== remedyButton) {
+                button.insertAdjacentElement('afterend', remedyButton);
             }
         }
 
@@ -4997,6 +5253,10 @@ function createPlacementBulkUpload() {
         classifyRows,
         extractCreatedId,
         executePlacementRow,
+        readSspPages,
+        remedyTargets,
+        buildRemedyPlan,
+        executeRemedyBatch,
         listOf,
         boot
     };

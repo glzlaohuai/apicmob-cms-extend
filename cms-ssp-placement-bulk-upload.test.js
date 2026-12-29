@@ -37,6 +37,11 @@ class FakeElement {
         return this._innerHTML;
     }
 
+    get nextElementSibling() {
+        const siblings = this.parentElement.children;
+        return siblings[siblings.indexOf(this) + 1] || null;
+    }
+
     appendChild(child) {
         child.parentElement = this;
         this.children.push(child);
@@ -194,6 +199,7 @@ test('injects the bulk upload button when the native add button is unavailable',
     core.boot(harness.win);
 
     assert.ok(harness.document.getElementById('apicmob-placement-bulk-upload-btn'));
+    assert.deepEqual(harness.toolbar.children.map(child => child.textContent), ['查询', '批量上传', '批量修正']);
 });
 
 test('exports the feature without injecting UI until explicitly started', () => {
@@ -222,13 +228,19 @@ test('runtime switch removes and restores the bulk entry without duplicate UI or
     harness.win.setInterval = () => { intervalCount += 1; };
     core.boot(harness.win, { isEnabled: () => enabled, watch: (callback) => watchers.push(callback) });
     assert.ok(harness.document.getElementById('apicmob-placement-bulk-upload-btn'));
+    assert.deepEqual(harness.toolbar.children.map(child => child.textContent), ['新增', '批量上传', '批量修正']);
     enabled = false;
     watchers.forEach((callback) => callback());
     assert.equal(harness.document.getElementById('apicmob-placement-bulk-upload-btn'), null);
+    assert.equal(harness.document.getElementById('apicmob-placement-bulk-remedy-btn'), null);
     enabled = true;
     watchers.forEach((callback) => callback());
     watchers.forEach((callback) => callback());
     assert.equal(harness.toolbar.children.filter((child) => child.id === 'apicmob-placement-bulk-upload-btn').length, 1);
+    assert.deepEqual(harness.toolbar.children.map(child => child.textContent), ['新增', '批量上传', '批量修正']);
+    harness.win.location.hash = '#/ssp/media-details?id=publisher-1&interface=dsp';
+    watchers.forEach(callback => callback());
+    assert.equal(harness.toolbar.children.length, 1);
     assert.equal(intervalCount, 0);
     assert.equal(watchers.length, 1);
 });

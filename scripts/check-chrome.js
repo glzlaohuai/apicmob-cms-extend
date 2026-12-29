@@ -11,6 +11,62 @@ const fixture = `<!doctype html><script>
     window.versionAtStartup = window.__apicmobCmsExtensionsVersion;
 </script><div id="app"></div>`;
 
+async function checkPlacementRemedy(context) {
+    const page = await context.newPage();
+    const writes = [];
+    const rows = ['首页', '私有位置', '开屏', '插屏'].map((name, index) => ({
+        name, id: 'p' + index, placement_id: 'display-' + index, publisher_id: 'pub',
+        publisher_app_id: 'app', private: index === 1 ? 1 : 0
+    }));
+    await page.route('https://cms-ssp-api.apicmob.com/api/cms2/ssp/publisher/**', route => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const headers = { 'access-control-allow-origin': 'https://cms.apicmob.com',
+            'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'x-token,content-type' };
+        const send = list => route.fulfill({ headers, json: { code: 200, count: list.length, result: { list } } });
+        if (req.method() === 'OPTIONS') return route.fulfill({ headers, status: 204 });
+        if (url.pathname.endsWith('/app/all')) return send([{ id: 'app', name: '示例应用' }]);
+        if (url.pathname.endsWith('/placement/index')) return send(rows);
+        if (url.pathname.endsWith('/remedy/add')) {
+            writes.push(req.postDataJSON());
+            return send([]);
+        }
+        if (url.pathname.endsWith('/remedy/index')) {
+            const id = url.searchParams.get('publisher_placement_id');
+            return send([{ ...writes.find(w => w.publisher_placement_id === id), id: 'plan', is_valid: true }]);
+        }
+        return route.abort();
+    });
+    await page.goto('https://cms.apicmob.com/#/ssp/media-details?id=pub&interface=sdk');
+    await page.evaluate(() => { document.cookie = 'appic_cms_main_version=fixture'; });
+    await page.setContent(`<div class="appic-sp-show-row">
+        <div class="appic-table-toolbar"><span>应用</span><div><input value="示例应用"></div><button>新增</button></div>
+        广告位名称 结算模式</div>`);
+    await page.getByRole('button', { name: '批量修正' }).click();
+    const all = page.getByRole('checkbox', { name: '全选位置' });
+    await all.waitFor();
+    const checked = page.locator('.apu-remedy-list tbody input:checked');
+    assert.equal(await checked.count(), 3);
+    await all.uncheck();
+    assert.equal(await checked.count(), 0);
+    await all.check();
+    await page.getByRole('checkbox', { name: '开屏' }).uncheck();
+    await page.locator('#apu-remedy-percent').fill('-12.5');
+    await page.locator('#apu-remedy-expiry').fill('2099-01-01T23:59:59');
+    const submit = page.getByRole('button', { name: '批量设置生效' });
+    page.once('dialog', dialog => dialog.dismiss());
+    await submit.click();
+    await page.getByText(/已取消，未提交/).waitFor();
+    assert.equal(writes.length, 0);
+    page.once('dialog', dialog => dialog.accept());
+    await submit.click();
+    await page.getByText(/已生效 2 个/).waitFor();
+    assert.deepEqual(writes.map(w => w.publisher_placement_id), ['p0', 'p3']);
+    assert.equal(writes[0].valid_from, writes[1].valid_from);
+    assert.ok(writes.every(w => w.remedy === -125));
+    await page.close();
+}
+
 async function check(context) {
     context.setDefaultTimeout(6000);
     const errors = [];
@@ -79,6 +135,7 @@ async function check(context) {
     assert.equal(await other.evaluate(() => window.__apicmobCmsExtensions), undefined);
     await other.setContent('<iframe src="https://cms.apicmob.com/"></iframe>');
     assert.equal(await other.frames()[1].evaluate(() => window.__apicmobCmsExtensions), undefined);
+    await checkPlacementRemedy(context);
     assert.deepEqual(errors, []);
 }
 

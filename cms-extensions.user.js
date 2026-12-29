@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CMS 功能扩展
 // @namespace    https://cms.apicmob.com/
-// @version      1.14.1
+// @version      1.15.0
 // @description  整合登录态临时保护、动态报表返回、模组套用模板及工具栏常驻、SDK 广告位批量上传与修正、SDK 配置总览布局、资源引用与辅料批量替换、集成渠道控量、模组渠道命名与批量设置模组、DSP 广告位批量优选交易，以及 SDK 导航下的功能组（模组字段、辅料配置、接口批量应用、集成位置，可一键关闭功能），提供界面主题与独立功能开关设置页
 // @author       liulifeng
 // @updateURL    https://raw.githubusercontent.com/glzlaohuai/apicmob-cms-extend/master/cms-extensions.user.js
@@ -21,7 +21,7 @@ function createCmsExtensions(themes, createGallery) {
     'use strict';
 
     const STORAGE_KEY = 'apicmob-cms-extensions::settings';
-    const VERSION = '1.14.1';
+    const VERSION = '1.15.0';
     const SETTINGS_PARAM = 'apicmob-cms-settings';
     const PENDING_KEY = 'apicmob-apply-template::pending';
     const DEFAULT_HOST = 'cms.apicmob.com';
@@ -7250,6 +7250,7 @@ function createSdkIntegrationBatch(groups, integration, resources) {
     const label = field => field.names.join(' / ');
     const errorText = error => error.message || '请求失败';
     const CHANNELS = '/sdk/integration/detail/list';
+    const CHANNEL_MODULE = '/sdk/integration/channel/module_config';
     const MODULE = '/system/module_config';
     const TEMPLATE = '/system/config_template';
 
@@ -7267,6 +7268,22 @@ function createSdkIntegrationBatch(groups, integration, resources) {
             && (config == null || (typeof config === 'object' && !Array.isArray(config) && !Object.keys(config).length));
     }
 
+    // Only an identified module can be replaced. Keep the visible values too, so a
+    // change to the same instance invalidates both the selection and the preview.
+    function existingModule(channel) {
+        const key = channel.module_config_id;
+        const config = channel.module_config_json;
+        const validId = typeof key === 'string' ? key !== '0' && /^\S+$/.test(key) : Number.isSafeInteger(key) && key > 0;
+        if (!validId || (config != null && (typeof config !== 'object' || Array.isArray(config)))) return null;
+        return Object.freeze({
+            id: id(key), name: id(channel.module_config_name),
+            templateId: id(channel.module_config_template_id), templateName: id(channel.module_config_template_name),
+            config: config ?? {}
+        });
+    }
+
+    const sameModule = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
     async function readChannels(request, integrationId) {
         const rows = list(await request('sdk', CHANNELS, { params: { id: integrationId } }));
         const seen = new Set();
@@ -7280,18 +7297,18 @@ function createSdkIntegrationBatch(groups, integration, resources) {
         return rows;
     }
 
-    function targetOf(row, channel) {
+    function targetOf(row, channel, existing) {
         return {
             key: JSON.stringify([id(row.id), id(channel.id)]),
             integrationId: id(row.id), channelId: id(channel.id), cohortId: id(channel.cohort_id),
             channel: integration.channelName(channel), supplyId: id(row.supply_id), supply: row.supply_name,
             appId: id(row.supply_app_id), app: row.supply_app_name, placementId: id(row.supply_placement_id),
             displayId: id(row.supply_placement_placement_id), placement: row.supply_placement_name,
-            type: row.supply_placement_type, checked: false, custom: null
+            type: row.supply_placement_type, existing, checked: false, custom: null
         };
     }
 
-    async function scan(request, apps, types, progress, stopped) {
+    async function scan(request, apps, types, progress, stopped, overwrite = false) {
         if (!apps.length || !types.length) throw new Error('请选择应用和位置类型');
         const sets = await groups.mapLimit(apps, 4, async app => {
             const rows = await resources.allRows((path, options) => {
@@ -7316,9 +7333,13 @@ function createSdkIntegrationBatch(groups, integration, resources) {
         const batches = await groups.mapLimit(positions, 4, async row => {
             try {
                 const channels = await readChannels(request, id(row.id));
-                const eligible = channels.filter(emptyChannel);
-                excluded += channels.length - eligible.length;
-                return eligible.map(channel => targetOf(row, channel));
+                const targets = [];
+                for (const channel of channels) {
+                    const existing = overwrite ? existingModule(channel) : null;
+                    if (existing || emptyChannel(channel)) targets.push(targetOf(row, channel, existing));
+                    else excluded++;
+                }
+                return targets;
             } catch (error) {
                 if (error.auth) throw error;
                 failures.push(`${row.supply_placement_name}（${row.id}）${errorText(error)}`);
@@ -7410,8 +7431,24 @@ function createSdkIntegrationBatch(groups, integration, resources) {
         }
     }
 
-    async function applyOne(request, row, templateId, stopped) {
-        let submitted = false;
+    async function readBackup(request, row) {
+        const { existing } = row;
+        const { result } = await request('cms', MODULE + '/detail', { params: { id: existing.id } });
+        if (id(result?.id) !== existing.id || typeof result.name !== 'string' || (existing.name && result.name !== existing.name)
+            || !result.module_config_template_id || (existing.templateId && id(result.module_config_template_id) !== existing.templateId)
+            || !Array.isArray(result.field_list)) {
+            throw new Error('原模组信息不符，未覆盖');
+        }
+        if (![0, '0'].includes(result.encrypted)) throw new Error('原模组已加密或加密状态不明，未覆盖');
+        return Object.freeze({
+            savedAt: new Date().toISOString(), supplyId: row.supplyId, appId: row.appId, placementId: row.placementId,
+            integrationId: row.integrationId, channelId: row.channelId, channel: row.channel, module: result
+        });
+    }
+
+    async function applyOne(request, row, templateId, stopped, overwrite = false) {
+        let pending = '';
+        let backup = null;
         let moduleId = '';
         const name = `${row.placement}_${row.displayId}_${row.channel}`;
         const readChannel = async () => {
@@ -7420,7 +7457,7 @@ function createSdkIntegrationBatch(groups, integration, resources) {
             if (!channel || id(channel.cohort_id) !== row.cohortId || integration.channelName(channel) !== row.channel) {
                 throw new Error('渠道已变化，请重新查询');
             }
-            if (submitted && channel.module_config_id && channels.some(other =>
+            if (pending && channel.module_config_id && channels.some(other =>
                 other !== channel && id(other.module_config_id) === id(channel.module_config_id))) {
                 throw new Error('新模组与其他渠道共用，已停止设置');
             }
@@ -7436,15 +7473,38 @@ function createSdkIntegrationBatch(groups, integration, resources) {
         };
         try {
             await checkTarget(request, row);
-            if (!emptyChannel(await readChannel())) return { status: '跳过', message: '该渠道已配置模组或状态不明' };
-            if (stopped()) return { status: '未执行' };
-            submitted = true;
-            await request('sdk', '/sdk/integration/channel/module_config/add', { data: {
+            const channel = await readChannel();
+            if (row.existing) {
+                const changed = { status: '跳过', message: '原模组已变化，请重新查询' };
+                if (!overwrite) return { status: '跳过', message: '未允许覆盖已有模组' };
+                if (!sameModule(row.existing, existingModule(channel))) return changed;
+                if (name.length > 200 || /[\x00-\x1f\x7f]/.test(name)) {
+                    throw new Error('新模组名称超过 200 个字符或包含控制字符，未解绑原模组');
+                }
+                const original = await readBackup(request, row);
+                // Delete takes just the channel ID. Recheck the binding after reading the backup.
+                if (!sameModule(row.existing, existingModule(await readChannel()))) return changed;
+                if (stopped()) return { status: '未执行' };
+                backup = original;
+                pending = '原模组解绑结果待核对。';
+                await request('sdk', CHANNEL_MODULE + '/delete', { data: { id: row.channelId } });
+                if (!emptyChannel(await readChannel())) throw new Error('渠道未清空，未创建新模组');
+                // Stopping applies to the next channel once the first write has started.
+                pending = '原模组已解绑，新模组添加结果待核对。';
+            } else {
+                if (!emptyChannel(channel)) return { status: '跳过', message: '该渠道已配置模组或状态不明' };
+                if (stopped()) return { status: '未执行' };
+                pending = '添加结果待核对。';
+            }
+            await request('sdk', CHANNEL_MODULE + '/add', { data: {
                 integration_id: row.integrationId, id: row.channelId, module_config_template_id: templateId, name
             } });
             const created = await readChannel();
-            moduleId = id(created.module_config_id);
-            if (!moduleId || id(created.module_config_template_id) !== templateId) throw new Error('未读到匹配的新模组');
+            const createdId = id(created.module_config_id);
+            if (!createdId || createdId === row.existing?.id || id(created.module_config_template_id) !== templateId) {
+                throw new Error('未读到匹配的新模组');
+            }
+            moduleId = createdId;
             const fieldList = prepare(await readModule(), row.fields);
             // sdk_integration has no delid. The native editor omits link_id here.
             await request('cms', MODULE + '/update', { data: { id: moduleId, name, field_list: fieldList } });
@@ -7454,11 +7514,10 @@ function createSdkIntegrationBatch(groups, integration, resources) {
                 || JSON.stringify(valuesOf(saved)) !== JSON.stringify(valuesOf(fieldList))) {
                 throw new Error('回读的渠道模组或字段值不一致');
             }
-            return { status: '成功', message: moduleId };
+            return { status: '成功', message: moduleId, backup };
         } catch (error) {
-            const message = moduleId ? `模组 ${moduleId}，请核对字段。${errorText(error)}`
-                : (submitted ? '添加结果待核对。' : '') + errorText(error);
-            return { status: submitted ? '待核对' : '失败', message, auth: Boolean(error.auth) };
+            const message = moduleId ? `模组 ${moduleId}，请核对字段。${errorText(error)}` : pending + errorText(error);
+            return { status: pending ? '待核对' : '失败', message, auth: Boolean(error.auth), backup };
         }
     }
 
@@ -7566,7 +7625,12 @@ function createSdkIntegrationBatch(groups, integration, resources) {
             <choose-many label="字段" v-model="keys" :rows="choices" :disabled="!choices.length" />
           </div>
         </div>
-        <div class="aim-info">只列出未配置模组的渠道。未选字段使用模板默认值，已选字段可在下一步按渠道调整。</div>
+        <div class="aim-info">
+          <el-checkbox v-model="overwrite">允许覆盖已配置模组的渠道</el-checkbox>
+          <div v-if="overwrite" class="aim-warn">仅覆盖下一步勾选的渠道。覆盖时先解绑原模组，再按所选模板重建，原字段值不保留。</div>
+          <div v-else>只列出未配置模组的渠道。</div>
+          未选字段使用模板默认值，已选字段可在下一步按渠道调整。
+        </div>
         <div v-if="fetching">正在读取模板字段…</div>
         <el-button v-if="loadFailed" size="small" @click="initialize">重新读取</el-button>
         <el-button v-if="templateFailed" size="small" @click="changeTemplate(templateId)">重新读取字段</el-button>
@@ -7585,22 +7649,30 @@ function createSdkIntegrationBatch(groups, integration, resources) {
             <el-button size="small" icon="el-icon-refresh" @click="search" :loading="searching">重新查询</el-button>
             <el-button type="text" size="small" :disabled="!selected.length" @click="rows.forEach(r => r.checked = false)">清空选择</el-button>
           </div>
-          <div class="aim-info" v-if="!searching">共 {{ rows.length }} 个未配置渠道，已排除 {{ excluded }} 个已有模组或状态不明的渠道。全选覆盖筛选结果的所有页，修改筛选会保留已选项。</div>
+          <div class="aim-info" v-if="!searching">
+            <template v-if="overwrite">共 {{ rows.length }} 个渠道，其中 {{ existingCount }} 个已有模组，已排除 {{ excluded }} 个状态不明的渠道。</template>
+            <template v-else>共 {{ rows.length }} 个未配置渠道，已排除 {{ excluded }} 个已有模组或状态不明的渠道。</template>
+            全选包含筛选结果的所有页，修改筛选会保留已选项。
+          </div>
           <details class="aim-warn" v-if="failures.length">
             <summary>{{ failures.length }} 个位置读取失败，未列入候选</summary>
             <div v-for="item in failures" :key="item">{{ item }}</div>
           </details>
         </div>
         <div v-if="step === 2" class="aim-note">
-          将为 <strong>{{ positionCount }} 个位置的 {{ jobs.length }} 个渠道</strong> 分别创建「{{ templateName }}」模组，保存后立即生效。
-          <br>执行前会再次检查，已有配置的渠道将跳过。{{ fields.length ? '下表列出独立配置值，其他字段沿用默认值。' : '所有字段沿用模板默认值。' }}
+          将为 <strong>{{ positionCount }} 个位置的 {{ jobs.length }} 个渠道</strong> 应用「{{ templateName }}」模板，保存后立即生效。
+          <div v-if="overwriteCount" class="aim-warn">
+            新增 {{ jobs.length - overwriteCount }} 个，<strong>覆盖 {{ overwriteCount }} 个</strong>。覆盖会先解绑原模组，再创建新模组，原字段值不保留。若中途失败，渠道可能暂时没有模组。
+          </div>
+          <div>执行前会再次检查，配置已变化的渠道将跳过。{{ fields.length ? '下表列出独立配置值，其他字段使用模板默认值。' : '所有字段使用模板默认值。' }}</div>
         </div>
         <div v-if="step === 3">
           <div class="aim-note">{{ templateName }} · {{ summary }}</div>
           <el-progress v-if="running" :percentage="Math.floor(completed * 100 / jobs.length)" />
+          <el-button v-if="!running && backups.length" type="text" size="small" @click="downloadBackups">下载原模组备份（{{ backups.length }} 个，关闭后清除）</el-button>
         </div>
         <el-table :data="pageRows" row-key="key" size="small" max-height="420" border
-            :empty-text="searching ? progress : '没有符合条件的未配置渠道'">
+            :empty-text="searching ? progress : (overwrite ? '没有符合条件的渠道' : '没有符合条件的未配置渠道')">
           <el-table-column v-if="step === 1" key="check" width="50" align="center">
             <template slot="header" slot-scope="scope">
               <el-checkbox :value="all" :indeterminate="some" :disabled="!filtered.length" @change="toggleAll" title="全选筛选结果" />
@@ -7616,6 +7688,15 @@ function createSdkIntegrationBatch(groups, integration, resources) {
           <el-table-column label="位置类型" prop="type" width="114" />
           <el-table-column label="渠道" min-width="128">
             <template slot-scope="{row}">{{ row.channel }}<small>{{ row.channelId }}</small></template>
+          </el-table-column>
+          <el-table-column v-if="overwrite" key="action" label="操作 / 原模组" min-width="140">
+            <template slot-scope="{row}">
+              <template v-if="row.existing">
+                <strong class="aim-warn">覆盖</strong> {{ row.existing.templateName || row.existing.name }}
+                <small>{{ row.existing.id }}</small>
+              </template>
+              <span v-else>新增</span>
+            </template>
           </el-table-column>
           <el-table-column v-if="fields.length && step !== 3" key="values" label="独立配置值" min-width="190">
             <template slot-scope="{row}">
@@ -7650,7 +7731,7 @@ function createSdkIntegrationBatch(groups, integration, resources) {
         <template v-else>
           <el-button size="small" @click="visible = false">取消</el-button>
           <el-button v-if="step" size="small" :disabled="searching" @click="back">上一步</el-button>
-          <el-button v-if="step === 0" type="primary" size="small" :disabled="!ready" @click="search">查询未配置渠道</el-button>
+          <el-button v-if="step === 0" type="primary" size="small" :disabled="!ready" @click="search">{{ overwrite ? '查询渠道' : '查询未配置渠道' }}</el-button>
           <el-button v-if="step === 1" type="primary" size="small" :disabled="!selected.length" @click="review">预览设置</el-button>
           <el-button v-if="step === 2" type="primary" size="small" @click="execute">确认设置 {{ jobs.length }} 个渠道</el-button>
         </template>
@@ -7665,14 +7746,14 @@ function createSdkIntegrationBatch(groups, integration, resources) {
             data: () => ({
                 visible: true, step: 0, loading: false, loadFailed: false, fetching: false, templateFailed: false,
                 supplies: [], allApps: [], typeOptions: [], templates: [], choices: [], nodes: [],
-                supplyIds: [], appIds: [], types: [], templateId: '', keys: [],
+                supplyIds: [], appIds: [], types: [], templateId: '', keys: [], overwrite: false,
                 searching: false, progress: '', rows: [], excluded: 0, failures: [], query: '', cohorts: [],
                 page: 1, pageSize: 25, editing: null, draft: [], error: '',
                 jobs: [], running: false, stopping: false, completed: 0
             }),
             created() { this.initialize(); },
             computed: {
-                title() { return this.editing ? '单独调整' : ['选择范围和字段', '选择未配置渠道', '确认设置', '执行结果'][this.step]; },
+                title() { return this.editing ? '单独调整' : ['选择范围和字段', this.overwrite ? '选择渠道' : '选择未配置渠道', '确认设置', '执行结果'][this.step]; },
                 apps() {
                     const selected = new Set(this.supplyIds);
                     return this.allApps.filter(app => selected.has(app.supplyId));
@@ -7691,6 +7772,9 @@ function createSdkIntegrationBatch(groups, integration, resources) {
                     return [...new Map(this.rows.map(row => [groupKey(row), { id: groupKey(row), name: row.channel }])).values()];
                 },
                 selected() { return this.rows.filter(row => row.checked); },
+                existingCount() { return this.rows.filter(row => row.existing).length; },
+                overwriteCount() { return this.jobs.filter(job => job.existing).length; },
+                backups() { return this.jobs.map(job => job.backup).filter(Boolean); },
                 filtered() {
                     const term = this.query.trim().toLowerCase();
                     const cohorts = new Set(this.cohorts);
@@ -7790,11 +7874,12 @@ function createSdkIntegrationBatch(groups, integration, resources) {
                         this.query = '';
                         const result = await scan(request, this.selectedApps, this.types,
                             (done, total) => { this.progress = `已检查 ${done} / ${total} 个集成位置`; },
-                            () => !this.visible || !active());
+                            () => !this.visible || !active(), this.overwrite);
                         if (!this.visible || !active()) return;
                         for (const row of result.rows) {
                             const old = previous.get(row.key);
-                            if (old && old.cohortId === row.cohortId && old.placementId === row.placementId && old.appId === row.appId) {
+                            if (old && old.cohortId === row.cohortId && old.placementId === row.placementId && old.appId === row.appId
+                                && sameModule(old.existing, row.existing)) {
                                 row.checked = old.checked;
                                 row.custom = old.custom;
                             }
@@ -7834,7 +7919,8 @@ function createSdkIntegrationBatch(groups, integration, resources) {
                 review() {
                     if (this.step !== 1 || !this.selected.length) return;
                     const shared = serialized(this.fields);
-                    this.jobs = this.selected.map(row => ({ ...row, fields: row.custom ? serialized(row.custom) : shared, status: '等待中', message: '' }));
+                    this.jobs = this.selected.map(row => ({ ...row, fields: row.custom ? serialized(row.custom) : shared,
+                        status: '等待中', message: '', backup: null }));
                     this.step = 2;
                     this.page = 1;
                     this.error = '';
@@ -7851,7 +7937,7 @@ function createSdkIntegrationBatch(groups, integration, resources) {
                         for (const job of this.jobs) {
                             if (stopped()) break;
                             job.status = '执行中';
-                            const result = await applyOne(request, job, this.templateId, stopped);
+                            const result = await applyOne(request, job, this.templateId, stopped, this.overwrite);
                             Object.assign(job, result);
                             this.completed++;
                             if (result.auth) throw new Error(result.message);
@@ -7866,6 +7952,14 @@ function createSdkIntegrationBatch(groups, integration, resources) {
                         this.running = false;
                         if (this.completed) refresh();
                     }
+                },
+                downloadBackups() {
+                    const link = document.createElement('a');
+                    const url = URL.createObjectURL(new Blob([JSON.stringify(this.backups, null, 2)], { type: 'application/json' }));
+                    link.href = url;
+                    link.download = `集成渠道模组备份-${Date.now()}.json`;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 5000);
                 }
             }
         };

@@ -125,6 +125,13 @@ function harness() {
             return { result: state.positions.find(row => row.id === params.id) };
         case '/sdk/integration/detail/list':
             return { result: structuredClone(state.channels.filter(row => row.integration_id === params.id)) };
+        case '/sdk/integration/channel/module_config/delete': {
+            const item = state.channels.find(row => row.id === data.id);
+            assert.ok(item.module_config_id);
+            Object.assign(item, { module_config_id: '', module_config_name: '', module_config_template_id: '',
+                module_config_template_name: '', module_config_json: {} });
+            return {};
+        }
         case '/sdk/integration/channel/module_config/add': {
             const item = state.channels.find(row => row.id === data.id);
             assert.equal(item.module_config_id, '');
@@ -159,6 +166,136 @@ async function loaded() {
     await vm.changeTemplate('t1');
     return { state, vm };
 }
+
+function configure(state, index, templateId = 'old') {
+    const item = state.channels[index];
+    const module = { id: 'old-' + item.id, name: '原模组', module_config_template_id: templateId,
+        encrypted: 0, field_list: batch.prepare(state.template, [{ path: ['title'], type: 'string', value: '原值' }]) };
+    state.modules.set(module.id, module);
+    Object.assign(item, { module_config_id: module.id, module_config_name: module.name,
+        module_config_template_id: templateId, module_config_template_name: '原模板', module_config_json: { title: '原值' } });
+    return module;
+}
+
+test('overwrite is opt-in and only replaces selected, identified channel modules alongside new ones', async () => {
+    const { state, vm } = await loaded();
+    const old = configure(state, 0);
+    configure(state, 3, 't1');
+    state.channels.push(channel('i1', 'ambiguous', { module_config_name: '缺少 ID' }),
+        channel('i1', 'missing', { module_config_id: null }),
+        channel('i1', 'invalid', { module_config_id: '0' }));
+    assert.equal(vm.overwrite, false);
+    await vm.search();
+    assert.deepEqual(vm.rows.map(row => row.channelId), ['c2', 'c3']);
+    vm.back();
+    vm.overwrite = true;
+    vm.keys = ['limit/period'];
+    await vm.search();
+    assert.equal(vm.excluded, 3);
+    assert.deepEqual(vm.rows.map(row => row.channelId), ['c1', 'c2', 'c3', 'c4']);
+    assert.equal(vm.selected.length, 0);
+    vm.edit(vm.rows[0]);
+    vm.draft[0].ui = 12;
+    vm.endEdit(true);
+    vm.rows[1].checked = true;
+    vm.review();
+    assert.equal(vm.overwriteCount, 1);
+    assert.equal(vm.positionCount, 1);
+    assert.equal(state.posts.length, 0);
+    await vm.execute();
+    assert.deepEqual(vm.jobs.map(job => job.status), ['成功', '成功']);
+    assert.deepEqual(state.posts[0], ['/sdk/integration/channel/module_config/delete', { id: 'c1' }]);
+    assert.deepEqual(state.posts.map(([, body]) => body.id), ['c1', 'c1', 'mc1', 'c2', 'mc2']);
+    assert.equal(state.modules.get('mc1').field_list[0].children[1].field_value, '12');
+    assert.equal(state.modules.get('mc1').field_list[1].field_value, 'demo');
+    assert.equal(state.channels[3].module_config_id, 'old-c4');
+    assert.deepEqual(vm.jobs[0].backup.module, old);
+});
+
+test('refreshing or executing an overwrite preview never transfers consent to a changed module', async () => {
+    const { state, vm } = await loaded();
+    configure(state, 0);
+    configure(state, 3);
+    vm.overwrite = true;
+    await vm.search();
+    vm.toggleAll(true);
+    configure(state, 1);
+    state.channels[3].module_config_json.title = '修改';
+    await vm.search();
+    assert.deepEqual(vm.selected.map(row => row.channelId), ['c1', 'c3']);
+    vm.toggleAll(true);
+    vm.review();
+    state.channels[0].module_config_id = 'different';
+    state.channels[1].module_config_json.title = '其他人改过';
+    configure(state, 2);
+    state.channels[3] = channel('i2', 'c4');
+    await vm.execute();
+    assert.deepEqual(vm.jobs.map(job => job.status), ['跳过', '跳过', '跳过', '跳过']);
+    assert.equal(state.posts.length, 0);
+});
+
+test('encrypted or mismatched module details block removal, including when the template is unchanged', async () => {
+    const { state, vm } = await loaded();
+    configure(state, 0, 't1').encrypted = 1;
+    configure(state, 1).module_config_template_id = 'different';
+    vm.overwrite = true;
+    await vm.search();
+    vm.rows[0].checked = vm.rows[1].checked = true;
+    vm.review();
+    await vm.execute();
+    assert.deepEqual(vm.jobs.map(job => job.status), ['失败', '失败']);
+    assert.equal(state.posts.length, 0);
+});
+
+test('overwrite rechecks the channel after reading its backup and rejects an invalid replacement name before removal', async () => {
+    const { state, vm } = await loaded();
+    const original = configure(state, 0);
+    configure(state, 3);
+    state.positions[1].supply_placement_name = '长'.repeat(200);
+    vm.overwrite = true;
+    await vm.search();
+    vm.rows[0].checked = vm.rows[3].checked = true;
+    vm.review();
+    const request = state.request;
+    state.request = async (...args) => {
+        const result = await request(...args);
+        if (args[1] === '/system/module_config/detail' && result.result.id === original.id) {
+            state.channels[0].module_config_id = 'other';
+        }
+        return result;
+    };
+    await vm.execute();
+    assert.deepEqual(vm.jobs.map(job => job.status), ['跳过', '失败']);
+    assert.match(vm.jobs[1].message, /名称/);
+    assert.equal(vm.backups.length, 0);
+    assert.equal(state.posts.length, 0);
+});
+
+test('overwrite verifies removal, stops on uncertainty and completes a started replacement before stopping', async () => {
+    for (const reason of ['still-bound', 'add-error', 'stop']) {
+        const { state, vm } = await loaded();
+        const old = configure(state, 0, 't1');
+        vm.overwrite = true;
+        await vm.search();
+        vm.toggleAll(true);
+        vm.review();
+        const request = state.request;
+        state.request = async (...args) => {
+            const result = await request(...args);
+            if (args[1].endsWith('/delete')) {
+                if (reason === 'still-bound') configure(state, 0);
+                if (reason === 'add-error') state.addError = new Error('添加超时');
+                if (reason === 'stop') vm.stopping = true;
+            }
+            return result;
+        };
+        await vm.execute();
+        assert.deepEqual(vm.jobs[0].backup.module, old);
+        assert.equal(vm.jobs[0].status, reason === 'stop' ? '成功' : '待核对');
+        assert.equal(state.posts.length, { 'still-bound': 1, 'add-error': 2, stop: 3 }[reason]);
+        assert.ok(vm.jobs.slice(1).every(job => job.status === '未执行'));
+    }
+});
 
 test('cascading filters, select all, per-channel overrides, preview and exact creation/save bodies', async () => {
     const { state, vm } = await loaded();

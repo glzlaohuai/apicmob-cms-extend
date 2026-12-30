@@ -193,3 +193,18 @@ test('result cells write only CMS position IDs to original rows and preserve oth
     core.writeWorkbookResults(xlsx, book, '广告位', rows);
     assert.deepEqual(originalSheet.header, core.HEADERS.concat('位置ID'));
 });
+
+test('DSP preview is read only and a concurrent binding during candidate lookup prevents the POST', async () => {
+    const f = fixture();
+    assert.equal((await core.inspectDspPlacement(f.row, f.scope, f.api)).bound, false);
+    assert.ok(!f.calls.some(call => call.path.endsWith('/placement/add/index')));
+    const list = f.api.sdkList;
+    f.api.sdkList = async (path, params) => {
+        const value = await list(path, params);
+        if (path.endsWith('/placement/add/index')) f.channel.cohort_placement_list.push(f.binding);
+        return value;
+    };
+    const result = await core.addDspPlacement(f.row, f.scope, f.api);
+    assert.equal(result.skipped, true);
+    assert.ok(f.calls.every(call => call.method === 'GET'));
+});

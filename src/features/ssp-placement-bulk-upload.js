@@ -24,10 +24,13 @@
     const STATUS_LABELS = Object.freeze({
         invalid: '校验失败',
         ready: '待创建',
-        skipped: '已存在，跳过',
-        conflict: '同名冲突',
+        resume: '待续配',
+        checking: '核对 DSP 中',
+        skipped: '已跳过',
+        complete: '已配置',
+        conflict: '需核对',
         running: '处理中',
-        success: '创建、启用并同步成功',
+        success: '处理成功',
         partial: '部分完成',
         failed: '创建失败'
     });
@@ -121,6 +124,18 @@
         return parts.join('-');
     }
 
+    function placementNames(row, options) {
+        const bare = [false, true].map(includeType => buildPlacementName('', '', row.sourceName,
+            row.mode, row.fixedPrice, row.type, includeType, false));
+        const names = new Set([row.name, ...bare]);
+        for (const prefix of [options.prefix, options.appName].map(cleanText).filter(Boolean)) {
+            for (const name of bare) names.add(prefix + '-' + name);
+        }
+        // Legacy uploads did not remember a custom prefix. Only infer it at a delimiter,
+        // with the complete name, optional type and price suffix, never by substring.
+        return { candidateNames: [...names], suffixes: isBlank(options.prefix) ? bare : [] };
+    }
+
     function validateHeaders(headerRow) {
         const actual = (headerRow || []).map(cleanText);
         while (actual.length && !actual[actual.length - 1]) {
@@ -145,17 +160,20 @@
         validateHeaders(matrix[0]);
         const typeConfig = normalizeTypeConfig(opts.typeConfig);
         const hasSizeColumn = cleanText(matrix[0][HEADERS.length - 1]) === '尺寸';
+        const idColumn = matrix[0].findIndex(value => cleanText(value) === '位置ID');
 
         const rows = [];
         matrix.slice(1).forEach((cells, index) => {
-            const values = HEADERS.map((_, cellIndex) => (cells || [])[cellIndex]);
-            if (values.every(isBlank)) {
+            const values = (cells || []).slice(0, hasSizeColumn ? 7 : 6);
+            const inputPlacementId = cleanText(cells?.[idColumn]);
+            if (values.every(isBlank) && !inputPlacementId) {
                 return;
             }
 
             const row = {
                 rowNumber: index + 2,
-                publicPlacementId: '',
+                inputPlacementId,
+                publicPlacementId: inputPlacementId,
                 sourceName: cleanText(values[0]),
                 type: normalizeType(values[1]),
                 mode: normalizeMode(values[2]),
@@ -228,6 +246,9 @@
             if (row.errors.length) {
                 row.status = 'invalid';
                 row.reason = row.errors.join('；');
+            } else {
+                row.requestedName = row.name;
+                Object.assign(row, placementNames(row, opts));
             }
             rows.push(row);
         });
@@ -236,23 +257,25 @@
             throw new Error('Excel 中没有数据行。');
         }
 
-        const byName = new Map();
-        rows.filter((row) => row.name).forEach((row) => {
-            const matches = byName.get(row.name) || [];
-            matches.push(row);
-            byName.set(row.name, matches);
-        });
-        byName.forEach((matches, name) => {
-            if (matches.length < 2) {
-                return;
-            }
-            matches.forEach((row) => {
-                row.status = 'invalid';
-                row.reason = `Excel 内生成了重复广告位名称：${name}`;
-            });
-        });
-
+        if (!opts.deferNameCheck) rejectDuplicates(rows, 'name', '生成了重复广告位名称');
+        rejectDuplicates(rows, 'inputPlacementId', '有重复位置ID');
         return rows;
+    }
+
+    function rejectDuplicates(rows, key, label) {
+        const seen = new Map();
+        rows.forEach(row => {
+            const value = row[key];
+            if (!value) return;
+            if (seen.has(value)) {
+                for (const duplicate of [seen.get(value), row]) {
+                    duplicate.status = 'invalid';
+                    duplicate.reason = `Excel 内${label}：${value}`;
+                    duplicate.publicPlacementId = duplicate.inputPlacementId;
+                }
+            }
+            seen.set(value, row);
+        });
     }
 
     function candidateTypeValues(typeRow) {
@@ -319,7 +342,7 @@
 
     function normalizeActions(actions) {
         const list = Array.isArray(actions) ? actions : cleanText(actions).split(',');
-        return list.map((value) => Number(value)).filter(Number.isFinite).sort((a, b) => a - b).join(',');
+        return list.map((value) => Number(value)).sort((a, b) => a - b).join(',');
     }
 
     function numbersEqual(left, right) {
@@ -341,87 +364,182 @@
         return '';
     }
 
-    function isBaseSettlement(settlement) {
-        return isBlank(settlement && settlement.valid_from) && isBlank(settlement && settlement.valid_to);
+    function matchesSettlement(row, actual, placementId) {
+        const desired = buildSettlementPayload(row, placementId);
+        const unbounded = value => ['', '0', 0, null].includes(value);
+        return actual && (actual.publisher_placement_id == null || String(actual.publisher_placement_id) === String(placementId))
+            && (actual.status == null || actual.status === 'active')
+            && cleanText(actual.country).toUpperCase() === 'ALL'
+            && unbounded(actual.valid_from) && unbounded(actual.valid_to)
+            && (actual.valid_date == null || (Array.isArray(actual.valid_date) && !actual.valid_date.length))
+            && ['unit', 'settle', 'settle_min', 'settle_max'].every(key =>
+                !isBlank(actual[key]) && numbersEqual(actual[key], desired[key]));
+    }
+
+    function matchesPlacement(row, existing, context) {
+        return existing && cleanText(existing.name) === row.name
+            && String(existing.publisher_app_id) === String(context.appId)
+            && (context.publisherId == null || String(existing.publisher_id) === String(context.publisherId))
+            && (existing.placement_type_id == null ? existingType(existing) === row.type
+                : String(existing.placement_type_id) === String(row.placementTypeId))
+            && (!existingType(existing) || existingType(existing) === row.type)
+            && numbersEqual(existing.width, row.width) && numbersEqual(existing.height, row.height)
+            && [0, '0'].includes(existing.private) && normalizeActions(existing.actions) === '1,3,5';
     }
 
     function matchesExisting(row, existing, context) {
-        if (!existing || existing.name !== row.name) {
-            return false;
-        }
-        if (existing.publisher_app_id != null
-            && String(existing.publisher_app_id) !== String(context.appId)) {
-            return false;
-        }
-        if (existing.placement_type_id != null
-            && String(existing.placement_type_id) !== String(row.placementTypeId)) {
-            return false;
-        }
-        if (existing.placement_type_id == null && existingType(existing) !== row.type) {
-            return false;
-        }
-        if (!numbersEqual(existing.width, row.width) || !numbersEqual(existing.height, row.height)) {
-            return false;
-        }
-        if (!numbersEqual(existing.unit, row.unit)) {
-            return false;
-        }
-        if (Number(existing.private) !== 0 || normalizeActions(existing.actions) !== '1,3,5') {
-            return false;
-        }
+        return matchesPlacement(row, existing, context) && numbersEqual(existing.unit, row.unit)
+            && Array.isArray(existing.settlement) && existing.settlement.length === 1
+            && matchesSettlement(row, existing.settlement[0], existing.id);
+    }
 
-        const settlements = Array.isArray(existing.settlement) ? existing.settlement : [];
-        if (settlements.length !== 1 || !isBaseSettlement(settlements[0])) {
-            return false;
+    // Store the intent before POST. A refresh can lose the response after the server has committed.
+    function uploadProgress(win, publisherId, appId) {
+        const scope = 'apicmob-placement-bulk-v1:' + JSON.stringify([String(publisherId), String(appId)]);
+        const key = name => scope + ':row:' + name;
+        return {
+            lock: scope,
+            async namingKey(matrix) {
+                const columns = cleanText(matrix[0]?.[6]) === '尺寸' ? 7 : 6;
+                const input = matrix.slice(1).map(cells => Array.from({ length: columns }, (_, i) => cleanText(cells?.[i])));
+                const digest = await win.crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)));
+                return scope + ':file:' + Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+            },
+            read(name) {
+                const value = win.localStorage.getItem(key(name));
+                if (!value) return null;
+                const receipt = JSON.parse(value);
+                if (!receipt?.stage) throw new Error('本地上传进度异常，请核对 CMS 记录');
+                return receipt;
+            },
+            save(row, stage) {
+                win.localStorage.setItem(key(row.name), JSON.stringify({
+                    stage, id: cleanText(row.placementId), publicId: row.publicPlacementId,
+                    target: rowTarget(row)
+                }));
+            },
+            clear(name) {
+                win.localStorage.removeItem(key(name));
+            }
+        };
+    }
+
+    function rowTarget(row) {
+        return JSON.stringify([row.type, row.width, row.height, row.mode, row.fixedPrice, row.minPrice, row.maxPrice]);
+    }
+
+    const STEP_LABELS = { mode: '设置模式', settlement: '补结算规则', activation: '启用', sync: '提交同步', dsp: '补 DSP 绑定' };
+
+    function planExisting(row, existing, context, receipt) {
+        if (!matchesPlacement(row, existing, context) || isBlank(existing.id) || isBlank(existing.placement_id)) {
+            return '归属、类型、尺寸、私有状态、动作或位置标识不符';
         }
-        const desired = buildSettlementPayload(row, existing.id);
-        const actual = settlements[0];
-        return cleanText(actual.country).toUpperCase() === 'ALL'
-            && numbersEqual(actual.unit, desired.unit)
-            && numbersEqual(actual.settle, desired.settle)
-            && numbersEqual(actual.settle_min, desired.settle_min)
-            && numbersEqual(actual.settle_max, desired.settle_max);
+        if (receipt && receipt.target !== rowTarget(row)) return '与上次上传的配置不同';
+        if (!['active', 'suspend'].includes(existing.status) || !Array.isArray(existing.settlement)) {
+            return '无法确认启用状态或结算规则';
+        }
+        const noMode = [null, '', 0, '0'].includes(existing.unit);
+        if (!noMode && !numbersEqual(existing.unit, row.unit)) return '结算模式不符';
+        const noRule = existing.settlement.length === 0;
+        if (!noRule && !matchesExisting(row, existing, context)) return '已有结算规则与 Excel 不符或不唯一';
+        if (existing.status === 'active' && noRule) return '已启用但缺少结算规则，请在 CMS 核对';
+        row.settlementPending = noRule && receipt?.stage === 'settlement';
+        if (noMode) row.steps.push('mode');
+        if (noRule) row.steps.push('settlement');
+        if (existing.status === 'suspend') row.steps.push('activation');
+        // There is no readable sync flag. Never replay a sync whose response was lost.
+        if (row.steps.length || ['activation', 'needsSync'].includes(receipt?.stage)) row.steps.push('sync');
+        if (context.autoDsp) row.steps.push('dsp');
+        return '';
     }
 
     function classifyRows(rows, existingList, context) {
         const byName = new Map();
-        (existingList || []).forEach((item) => {
-            if (item.publisher_app_id != null && context.appId != null
-                && String(item.publisher_app_id) !== String(context.appId)) {
-                return;
-            }
+        const bySuffix = new Map(rows.flatMap(row => row.suffixes || []).map(s => [s, []]));
+        const publicIds = new Map();
+        for (const item of existingList) {
+            if (item.publisher_app_id != null && String(item.publisher_app_id) !== String(context.appId)) continue;
             const name = cleanText(item.name);
             const matches = byName.get(name) || [];
             matches.push(item);
             byName.set(name, matches);
-        });
-
-        rows.forEach((row) => {
-            if (row.status === 'invalid') {
-                return;
+            if (bySuffix.size) {
+                for (let i = name.indexOf('-', 1); i >= 0; i = name.indexOf('-', i + 1)) {
+                    bySuffix.get(name.slice(i + 1))?.push(item);
+                }
             }
-            const matches = byName.get(cleanText(row.name)) || [];
+            const id = cleanText(item.placement_id);
+            if (id) publicIds.set(id, (publicIds.get(id) || 0) + 1);
+        }
+        for (const row of rows) {
+            if (row.status === 'invalid') continue;
+            const names = row.candidateNames || [row.name];
+            let matches = names.flatMap(name => byName.get(name) || []);
+            row.inferredPrefix = !matches.length && !!row.suffixes?.length;
+            if (row.inferredPrefix) matches = row.suffixes.flatMap(s => bySuffix.get(s));
+            const history = new Map();
+            for (const name of new Set([...names, ...matches.map(item => cleanText(item.name))])) {
+                const record = context.progress?.read(name);
+                if (record) history.set(name, record);
+            }
+            row.steps = [];
+            row.selected = false;
+            row.reason = '';
+            row.status = 'conflict';
             if (!matches.length) {
-                row.status = 'ready';
-                row.reason = '';
-                row.placementId = '';
-                return;
+                row.inferredPrefix = false;
+                if (row.placementId || row.publicPlacementId || history.size) {
+                    row.reason = 'Excel 或本地已有创建记录，CMS 未查到对应名称。请核对应用、命名选项或稍后重新拉取，未重复创建';
+                } else {
+                    row.status = 'ready';
+                    row.selected = true;
+                }
+                continue;
             }
-            row.status = 'skipped';
-            row.placementId = matches.length === 1 ? matches[0].id || '' : '';
-            row.publicPlacementId = matches.length === 1 ? cleanText(matches[0].placement_id) : '';
-            if (matches.length === 1 && matchesExisting(row, matches[0], context)) {
-                row.reason = '同名广告位及结算配置已存在，保留当前启用状态';
-            } else {
-                row.reason = matches.length > 1
-                    ? `CMS 中已存在 ${matches.length} 个同名广告位，跳过创建，请核对已有记录`
-                    : '同名广告位已存在，跳过创建；配置可能尚未完成，请核对已有记录';
+            if (matches.length > 1) {
+                if (new Set(matches.map(item => cleanText(item.name))).size > 1) {
+                    row.reason = '命名选项匹配到多个位置，未修改：' + matches.map(item =>
+                        `${item.name}（${item.placement_id || item.id}）`).join('、');
+                    continue;
+                }
+                row.status = 'skipped';
+                row.reason = `CMS 中已存在 ${matches.length} 个同名广告位，跳过创建；广告位 ID：${matches.map(item => item.id).join('、')}`;
+                continue;
             }
-            const ids = matches.map((item) => item.id).filter((id) => id != null && id !== '');
-            if (ids.length) {
-                row.reason += `；广告位 ID：${ids.join('、')}`;
+            const item = matches[0];
+            const publicId = cleanText(item.placement_id);
+            const receipt = history.get(cleanText(item.name));
+            if ((context.publisherId != null && String(item.publisher_id) !== String(context.publisherId))
+                || history.size > (receipt ? 1 : 0)
+                || (row.placementId && row.name !== cleanText(item.name))
+                || [row.placementId, receipt?.id].some(id => id && String(id) !== String(item.id))
+                || [row.publicPlacementId, receipt?.publicId].some(id => id && id !== publicId)
+                || publicIds.get(publicId) > 1) {
+                row.reason = '媒体、位置ID 或历史记录与同名位置不符，请核对原表，未修改';
+                continue;
             }
-        });
+            row.name = cleanText(item.name);
+            row.placementId = item.id;
+            row.publicPlacementId = publicId;
+            if (isBlank(context.publisherId)) {
+                row.status = 'skipped';
+                row.reason = matchesExisting(row, item, context) ? '同名广告位及结算配置已存在，保留当前启用状态' : '同名广告位已存在，跳过创建';
+                continue;
+            }
+            const conflict = planExisting(row, item, context, receipt);
+            if (conflict) {
+                if (row.inferredPrefix) row.publicPlacementId = row.inputPlacementId;
+                row.reason = conflict + '，未修改';
+                continue;
+            }
+            row.syncUncertain = receipt?.stage === 'sync';
+            row.dspPending = receipt?.stage === 'dsp';
+            row.status = row.steps.length ? 'resume' : 'complete';
+            row.selected = row.steps.length > 0 && !!receipt && !row.inferredPrefix && !row.settlementPending
+                && !['done', 'sync', 'dsp'].includes(receipt.stage);
+            row.reason = row.steps.map(step => STEP_LABELS[step]).join(' → ');
+        }
+        rejectDuplicates(rows, 'name', '匹配到重复广告位名称');
         return rows;
     }
 
@@ -445,54 +563,105 @@
     }
 
     async function executePlacementRow(row, context) {
-        let placementId = '';
+        const { api, progress } = context;
         let stage = 'check';
+        let placementId = row.placementId || '';
+        const phase = text => context.onPhase?.(text);
+        function checkpoint(step) {
+            if (context.inScope && !context.inScope()) throw new Error('页面或应用已切换，已停止写入');
+            progress?.save(row, step);
+        }
+        async function readRules() {
+            const rules = await context.readSettlements(placementId);
+            if (!Array.isArray(rules) || rules.some(rule => String(rule.publisher_placement_id) !== String(placementId))) {
+                throw new Error('结算规则归属不符或列表格式异常');
+            }
+            return rules;
+        }
         try {
-            context.onPhase && context.onPhase('正在检查同名广告位');
+            phase('正在检查同名广告位');
             const existing = await context.findExistingPlacements(row.name);
-            if (!Array.isArray(existing)) {
-                throw new Error('同名广告位查询返回的数据格式异常');
-            }
-            const checkedRow = { ...row };
-            classifyRows([checkedRow], existing, context);
-            if (checkedRow.status === 'skipped') {
-                return { skipped: true, placementId: checkedRow.placementId,
-                    publicPlacementId: checkedRow.publicPlacementId, reason: checkedRow.reason };
+            if (!Array.isArray(existing)) throw new Error('同名广告位查询返回的数据格式异常');
+            const [checked] = classifyRows([{ ...row }], existing, context);
+            if (checked.status !== 'ready' && !(placementId && checked.status === 'resume')) {
+                return { skipped: true, placementId: checked.placementId,
+                    publicPlacementId: checked.publicPlacementId, reason: checked.reason || '已配置，未重复提交' };
             }
 
-            stage = 'add';
-            context.onPhase && context.onPhase('正在创建广告位');
-            const addBody = await context.api.addPlacement(buildPlacementPayload(row, context));
-            placementId = extractCreatedId(addBody);
-
-            if (!placementId) {
+            let steps;
+            if (placementId) {
+                if (checked.steps.some(step => !row.steps.includes(step))
+                    || (checked.dspPending && !row.dspPending) || (checked.settlementPending && !row.settlementPending)) {
+                    throw new Error('待执行步骤已变化，请重新拉取');
+                }
+                steps = checked.steps;
+                phase('正在核对已有结算规则');
+                const rules = await readRules();
+                if (steps.includes('settlement') ? rules.length !== 0
+                    : rules.length !== 1 || !matchesSettlement(row, rules[0], placementId)) {
+                    throw new Error('结算规则与预览不一致，请重新拉取');
+                }
+            } else {
+                stage = 'add';
+                phase('正在创建广告位');
+                checkpoint('add');
+                const addBody = await api.addPlacement(buildPlacementPayload(row, context));
+                placementId = extractCreatedId(addBody);
                 stage = 'resolve';
-                context.onPhase && context.onPhase('正在查询新广告位 ID');
-                placementId = await context.resolveCreatedId(row, context.knownIds);
+                if (context.verifyCreated || !placementId) {
+                    phase('正在查询新广告位 ID');
+                    placementId = await context.resolveCreatedId(row, context.knownIds, placementId);
+                }
+                if (!placementId || context.knownIds?.has(String(placementId))) {
+                    throw new Error('广告位可能已创建，但无法确定新广告位 ID');
+                }
+                row.placementId = placementId;
+                context.knownIds?.add(String(placementId));
+                steps = ['mode', 'settlement', 'activation', 'sync'];
             }
-            if (!placementId) {
-                throw new Error('广告位已创建，但无法确定新广告位 ID');
+            if (steps.includes('mode')) {
+                stage = 'mode';
+                phase('正在设置结算模式');
+                checkpoint(stage);
+                await api.setSettlementMode({ id: placementId, unit: row.unit });
             }
-            context.knownIds && context.knownIds.add(String(placementId));
-
-            stage = 'mode';
-            context.onPhase && context.onPhase('正在设置结算模式');
-            await context.api.setSettlementMode({ id: placementId, unit: row.unit });
-
-            stage = 'settlement';
-            context.onPhase && context.onPhase('正在创建结算规则');
-            await context.api.addSettlement(buildSettlementPayload(row, placementId));
-
-            stage = 'activation';
-            context.onPhase && context.onPhase('正在启用广告位');
-            await context.api.activatePlacement({ id: placementId, status: 'active' });
-
-            stage = 'sync';
-            context.onPhase && context.onPhase('正在同步广告位');
-            await context.api.syncPlacement({ id: placementId });
-
-            return { placementId };
+            if (steps.includes('settlement')) {
+                stage = 'settlement';
+                phase('正在创建结算规则');
+                if (context.readSettlements && (!checked.placementId || steps.includes('mode') || row.settlementPending)
+                    && (await readRules()).length) {
+                    throw new Error('已有结算规则，停止重复添加，请重新拉取');
+                }
+                checkpoint(stage);
+                await api.addSettlement(buildSettlementPayload(row, placementId));
+                if (context.readSettlements) {
+                    const saved = await readRules();
+                    if (saved.length !== 1 || !matchesSettlement(row, saved[0], placementId)) {
+                        throw new Error('结算规则未核实，已停止启用，请重新拉取');
+                    }
+                }
+            }
+            if (steps.includes('activation')) {
+                stage = 'activation';
+                phase('正在启用广告位');
+                checkpoint(stage);
+                await api.activatePlacement({ id: placementId, status: 'active' });
+            }
+            if (steps.includes('sync')) {
+                stage = 'sync';
+                phase('正在同步广告位');
+                checkpoint(stage);
+                await api.syncPlacement({ id: placementId });
+                progress?.save(row, context.autoDsp ? 'synced' : 'done');
+            }
+            return { placementId, publicPlacementId: row.publicPlacementId };
         } catch (error) {
+            // Only a definitive rejection permits resubmission. A timeout is not a rejection.
+            if (error.rejected && progress) {
+                if (stage === 'add') progress.clear(row.name);
+                if (stage === 'settlement') progress.save(row, 'mode');
+                if (stage === 'sync') progress.save(row, 'needsSync');
+            }
             throw markExecutionError(error, stage, placementId);
         }
     }
@@ -674,8 +843,28 @@
         return { supplyId: supply.id, appId, os: app.os, bundleId: app.bundle_id, networkId: network.id };
     }
 
-    async function addDspPlacement(row, scope, api) {
-        const { sdkList, sdkRead, sdkAdd } = api;
+    async function readDefaultChannel(sdkRead, integration, expectedId) {
+        const body = await sdkRead('/cms2/sdk/integration/detail/list', { id: integration.id });
+        if (!Array.isArray(body?.result)) throw new Error('集成渠道列表格式异常');
+        const channel = requireOne(body.result, item =>
+            Object.prototype.hasOwnProperty.call(item, 'cohort_id') && isBlank(item.cohort_id), '默认渠道');
+        assertParent(channel, { integration_id: integration.id }, '默认渠道');
+        if (expectedId != null && String(channel.id) !== String(expectedId)) throw new Error('默认渠道已变化，请重新拉取');
+        if (!Array.isArray(channel.cohort_placement_list)) throw new Error('默认渠道的联盟位置列表格式异常');
+        return channel;
+    }
+
+    function hasDspBinding(channel, networkPlacement) {
+        const existing = channel.cohort_placement_list.filter(item =>
+            String(item.network_placement_id) === String(networkPlacement.id));
+        if (existing.length > 1) throw new Error('默认渠道存在重复的 DSP 联盟位置绑定');
+        if (!existing.length) return false;
+        assertParent(existing[0], { integration_id: channel.integration_id, integration_channel_id: channel.id }, '已有 DSP 绑定');
+        return true;
+    }
+
+    async function inspectDspPlacement(row, scope, api) {
+        const { sdkList, sdkRead } = api;
         const parent = { supply_id: scope.supplyId, supply_app_id: scope.appId };
         const placements = await sdkList('/cms2/sdk/supply/placement/index', parent);
         const placement = requireOne(placements, (item) => String(item.id) === String(row.placementId), 'SDK 供给位置');
@@ -691,17 +880,7 @@
             supply_app_id: rawDetail.supply_app_id ?? rawDetail.publisher_app_id,
             supply_placement_id: rawDetail.supply_placement_id ?? rawDetail.publisher_placement_id };
         assertParent(detail, { id: integration.id, supply_app_id: scope.appId, supply_placement_id: placement.id }, '集成详情');
-        const channelBody = await sdkRead('/cms2/sdk/integration/detail/list', { id: integration.id });
-        if (!Array.isArray(channelBody && channelBody.result)) {
-            throw new Error('集成渠道列表格式异常');
-        }
-        const channel = requireOne(channelBody.result, (item) => (
-            Object.prototype.hasOwnProperty.call(item, 'cohort_id') && isBlank(item.cohort_id)
-        ), '默认渠道');
-        assertParent(channel, { integration_id: integration.id }, '默认渠道');
-        if (!Array.isArray(channel.cohort_placement_list)) {
-            throw new Error('默认渠道的联盟位置列表格式异常');
-        }
+        const channel = await readDefaultChannel(sdkRead, integration);
         const networkApps = await sdkList('/cms2/sdk/network/app/index', { network_id: scope.networkId });
         const networkApp = requireOne(networkApps, (item) => String(item.supply_app_id) === String(scope.appId), 'DSP 联盟应用');
         assertParent(networkApp, { network_id: scope.networkId, os: scope.os, bundle_id: scope.bundleId }, 'DSP 联盟应用');
@@ -712,12 +891,13 @@
         assertParent(networkPlacement, { network_id: scope.networkId, network_app_id: networkApp.id,
             placement_type_type: row.type }, 'DSP 联盟位置');
         row.dspPlacementId = networkPlacement.id;
-        const existing = channel.cohort_placement_list.filter((item) => String(item.network_placement_id) === String(networkPlacement.id));
-        if (existing.length > 1) {
-            throw new Error('默认渠道存在重复的 DSP 联盟位置绑定');
-        }
-        if (existing.length === 1) {
-            assertParent(existing[0], { integration_id: integration.id, integration_channel_id: channel.id }, '已有 DSP 绑定');
+        return { integration, channel, networkApp, networkPlacement, bound: hasDspBinding(channel, networkPlacement) };
+    }
+
+    async function addDspPlacement(row, scope, api) {
+        const { sdkList, sdkRead, sdkAdd } = api;
+        const { integration, channel, networkApp, networkPlacement, bound } = await inspectDspPlacement(row, scope, api);
+        if (bound) {
             return { skipped: true, networkPlacementId: networkPlacement.id };
         }
         const candidates = await sdkList('/cms2/sdk/integration/placement/add/index', {
@@ -732,18 +912,24 @@
         if (!adapter) {
             throw new Error('DSP 联盟位置没有可唯一选择的集成方式');
         }
-        await sdkAdd('/cms2/sdk/integration/placement/add', {
-            integration_id: integration.id,
-            integration_channel_id: channel.id,
-            network_placement_list: [{ network_placement_id: networkPlacement.id, integration: adapter }]
-        });
-        const updated = await sdkRead('/cms2/sdk/integration/detail/list', { id: integration.id });
-        if (!Array.isArray(updated && updated.result)) {
-            throw new Error('添加后无法读取集成渠道');
+        const fresh = await readDefaultChannel(sdkRead, integration, channel.id);
+        if (hasDspBinding(fresh, networkPlacement)) {
+            return { skipped: true, networkPlacementId: networkPlacement.id };
         }
-        const updatedChannel = requireOne(updated.result, (item) => String(item.id) === String(channel.id), '添加后的默认渠道');
-        const bindings = updatedChannel.cohort_placement_list;
-        const binding = Array.isArray(bindings) && requireOne(bindings, (item) => String(item.network_placement_id) === String(networkPlacement.id), '添加后的 DSP 绑定');
+        if (api.inScope && !api.inScope()) throw new Error('页面或应用已切换，已停止写入');
+        api.progress?.save(row, 'dsp');
+        try {
+            await sdkAdd('/cms2/sdk/integration/placement/add', {
+                integration_id: integration.id,
+                integration_channel_id: channel.id,
+                network_placement_list: [{ network_placement_id: networkPlacement.id, integration: adapter }]
+            });
+        } catch (error) {
+            if (error.rejected) api.progress?.save(row, 'synced');
+            throw error;
+        }
+        const updated = await readDefaultChannel(sdkRead, integration, channel.id);
+        const binding = requireOne(updated.cohort_placement_list, item => String(item.network_placement_id) === String(networkPlacement.id), '添加后的 DSP 绑定');
         assertParent(binding, { integration_id: integration.id, integration_channel_id: channel.id, integration: adapter }, '添加后的 DSP 绑定');
         return { skipped: false, networkPlacementId: networkPlacement.id };
     }
@@ -823,11 +1009,16 @@
             if (opts.data !== undefined) {
                 headers['content-type'] = 'application/json;charset=UTF-8';
             }
+            const signal = win.AbortSignal.timeout(30000);
             const response = await win.fetch(url.toString(), {
                 method: opts.data === undefined ? 'GET' : 'POST',
                 credentials: 'include',
+                signal, cache: 'no-store',
                 headers: headers,
                 body: opts.data === undefined ? undefined : JSON.stringify(opts.data)
+            }).catch(error => {
+                if (signal.aborted) throw new Error('请求超时，请重新拉取进度后继续');
+                throw error;
             });
             if (response.ok === false) {
                 throw Object.assign(new Error(`${path} 请求失败（HTTP ${response.status}）`), {
@@ -860,6 +1051,7 @@
                 params: { publisher_id: publisherId }
             }),
             placementIndex: (params) => request('/cms2/ssp/publisher/placement/index', { params }),
+            settlementIndex: (params) => request('/cms2/ssp/publisher/placement/settlement/index', { params }),
             remedyIndex: (params) => request('/cms2/ssp/publisher/placement/remedy/index', { params }),
             addRemedy: (data) => request('/cms2/ssp/publisher/placement/remedy/add', { data }),
             addPlacement: (data) => request('/cms2/ssp/publisher/placement/add', { data }),
@@ -1007,6 +1199,10 @@
             if (rows.some(item => typeof item.name !== 'string')) {
                 throw new Error('广告位列表数据格式异常，缺少广告位名称');
             }
+            if (rows.some(item => String(item.publisher_id) !== String(publisherId)
+                || String(item.publisher_app_id) !== String(appId))) {
+                throw new Error('广告位归属与当前媒体或应用不符，请重新读取');
+            }
             return rows;
         }
 
@@ -1116,13 +1312,17 @@
                 .apu-table th { position: sticky; top: 0; z-index: 1; background: #f5f7fa; color: #606266; }
                 .apu-table tr:last-child td { border-bottom: 0; }
                 .apu-table .apu-col-row { width: 58px; }
-                .apu-table .apu-col-name { width: 260px; overflow-wrap: anywhere; }
-                .apu-table .apu-col-type { width: 120px; }
-                .apu-table .apu-col-mode { width: 190px; }
-                .apu-table .apu-col-size { width: 125px; overflow-wrap: anywhere; }
+                .apu-table .apu-col-name { width: 220px; overflow-wrap: anywhere; }
+                .apu-table .apu-col-type { width: 115px; }
+                .apu-table .apu-col-mode { width: 160px; }
+                .apu-table .apu-col-size { width: 100px; overflow-wrap: anywhere; }
+                .apu-table .apu-col-id { width: 160px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+                .apu-table .apu-select { width: 40px; text-align: center; }
+                .apu-table .apu-select input { accent-color: var(--apic-accent, #1677ff); cursor: pointer; }
                 .apu-status { font-weight: 600; }
                 .apu-status-ready, .apu-status-running { color: #409eff; }
-                .apu-status-success { color: #25a46f; }
+                .apu-status-resume { color: #b76800; }
+                .apu-status-success, .apu-status-complete { color: #17875a; }
                 .apu-status-skipped { color: #909399; }
                 .apu-status-invalid, .apu-status-conflict, .apu-status-failed, .apu-status-partial { color: #f56c6c; }
                 .apu-reason { margin-top: 2px; color: #909399; font-size: 12px; overflow-wrap: anywhere; }
@@ -1306,42 +1506,68 @@
                 : `Bidding：${formatNumber(row.minPrice)} ~ ${formatNumber(row.maxPrice)}`;
         }
 
+        function actionable(row) {
+            return row.status === 'ready' || row.status === 'resume';
+        }
+
+        function summarizeRows(rows) {
+            const counts = {};
+            rows.forEach((row) => { counts[row.status] = (counts[row.status] || 0) + 1; });
+            return Object.keys(counts)
+                .map((status) => `${STATUS_LABELS[status] || status} ${counts[status]} 条`)
+                .join(' · ');
+        }
+
+        function statusCell(row) {
+            return `<div class="apu-status apu-status-${esc(row.status)}">${esc(STATUS_LABELS[row.status] || row.status)}</div>
+                ${(row.phase || row.reason) ? `<div class="apu-reason">${esc(row.phase || row.reason)}</div>` : ''}
+                ${row.syncUncertain ? '<div class="apu-reason">上次同步响应丢失，请在 CMS 核对，未重发同步。</div>' : ''}
+                ${row.status === 'resume' && (row.settlementPending || row.dspPending)
+                    ? '<div class="apu-reason">上次提交结果不明，请核对后勾选。</div>' : ''}`;
+        }
+
         function renderRows(container, rows) {
             if (!rows || !rows.length) {
                 container.innerHTML = '';
                 return;
             }
-            const counts = {};
-            rows.forEach((row) => { counts[row.status] = (counts[row.status] || 0) + 1; });
-            const summary = Object.keys(counts)
-                .map((status) => `${STATUS_LABELS[status] || status} ${counts[status]} 条`)
-                .join(' · ');
+            const selectable = rows.filter(actionable);
+            const select = !running && !preserveResult && selectable.length > 0;
             container.innerHTML = `
-                <div class="apu-summary">${esc(summary)}</div>
+                <div class="apu-summary">${esc(summarizeRows(rows))}</div>
                 <div class="apu-table-wrap">
                     <table class="apu-table">
                         <thead><tr>
+                            ${select ? '<th class="apu-select"><input type="checkbox" data-all aria-label="全选可处理行"></th>' : ''}
                             <th class="apu-col-row">行</th>
                             <th class="apu-col-name">最终广告位名称</th>
+                            <th class="apu-col-id">位置ID</th>
                             <th class="apu-col-type">类型</th>
                             <th class="apu-col-mode">结算</th>
                             <th class="apu-col-size">尺寸</th>
                             <th>状态</th>
                         </tr></thead>
-                        <tbody>${rows.map((row) => `
-                            <tr>
+                        <tbody>${rows.map((row, index) => `
+                            <tr data-sheet-row="${row.rowNumber}">
+                                ${select ? `<td class="apu-select">${actionable(row)
+                                    ? `<input type="checkbox" data-index="${index}" aria-label="选择第 ${row.rowNumber} 行" ${row.selected ? 'checked' : ''}>` : ''}</td>` : ''}
                                 <td>${row.rowNumber}</td>
-                                <td class="apu-col-name">${esc(row.name || row.sourceName || '-')}</td>
+                                <td class="apu-col-name">${esc(row.name || row.sourceName || '-')}
+                                    ${row.requestedName && row.name !== row.requestedName
+                                        ? `<div class="apu-reason">${row.inferredPrefix ? '推断出旧前缀，请核对' : '已匹配其他命名选项'}</div>` : ''}</td>
+                                <td class="apu-col-id">${esc(row.publicPlacementId || '-')}</td>
                                 <td>${esc(row.type || '-')}</td>
                                 <td>${row.mode ? esc(priceText(row)) : '-'}</td>
                                 <td class="apu-col-size">${row.width ? `${row.width}×${row.height}` : '-'}</td>
-                                <td>
-                                    <div class="apu-status apu-status-${esc(row.status)}">${esc(STATUS_LABELS[row.status] || row.status)}</div>
-                                    ${(row.phase || row.reason) ? `<div class="apu-reason">${esc(row.phase || row.reason)}</div>` : ''}
-                                </td>
+                                <td>${statusCell(row)}</td>
                             </tr>`).join('')}</tbody>
                     </table>
                 </div>`;
+            if (select) {
+                const all = container.querySelector('[data-all]');
+                all.checked = selectable.every(row => row.selected);
+                all.indeterminate = !all.checked && selectable.some(row => row.selected);
+            }
         }
 
         function triggerNativeQuery(table) {
@@ -1352,12 +1578,20 @@
             }
         }
 
-        async function findCreatedPlacement(context, row, knownIds) {
+        async function findCreatedPlacement(context, row, knownIds, returnedId) {
             for (let attempt = 0; attempt < 5; attempt += 1) {
                 const matches = (await listPlacements(context.publisherId, context.app.id, row.name))
-                    .filter((item) => item.name === row.name && !knownIds.has(String(item.id)));
+                    .filter(item => cleanText(item.name) === row.name);
                 if (matches.length === 1) {
-                    return matches[0].id;
+                    const created = matches[0];
+                    if (knownIds.has(String(created.id)) || (returnedId && String(returnedId) !== String(created.id))
+                        || !matchesPlacement(row, created, { publisherId: context.publisherId, appId: context.app.id })
+                        || created.status !== 'suspend' || ![null, '', 0, '0'].includes(created.unit)
+                        || !Array.isArray(created.settlement) || created.settlement.length) {
+                        throw new Error('新位置的标识或配置与预期不符，请重新拉取进度');
+                    }
+                    row.publicPlacementId = cleanText(created.placement_id);
+                    return created.id;
                 }
                 if (matches.length > 1) {
                     throw new Error(`新增后查到 ${matches.length} 个同名广告位，无法确定新广告位 ID`);
@@ -1369,6 +1603,8 @@
 
         function openImportModal(context) {
             const ui = createModal('SDK 广告位批量上传');
+            const { publisherId, app: { id: appId }, inScope } = context;
+            const progress = uploadProgress(win, publisherId, appId);
             const state = {
                 matrix: null,
                 rows: [],
@@ -1425,7 +1661,7 @@
                     </div>
                 </div>
                 <div class="apu-tip">
-                    支持 banner、interstitial、incentivized、native、splash。尺寸可填 320x50，留空使用默认尺寸。每行创建一个广告位；确认前只做读取和校验，不会修改 CMS。
+                    自动匹配有无前缀、位置类型的组合，回填位置ID后可直接下载。请核对推断的旧前缀，必要时在上方填写。勾选待续配行只补缺少的步骤，暂停的位置将启用。确认前不会修改 CMS。
                 </div>
                 <div class="apu-field apu-naming-options">
                     <label class="apu-checkbox"><input type="checkbox" data-role="auto-dsp">自动添加 DSP 联盟位置</label>
@@ -1459,10 +1695,14 @@
             const chooseButton = ui.body.querySelector('[data-role="choose"]');
             const templateButton = ui.body.querySelector('[data-role="template"]');
             const closeButton = elementButton('关闭', 'el-button--default', () => closeModal(false));
+            const reloadButton = elementButton('重新拉取进度', 'el-button--default', () => {
+                preserveResult = false;
+                rebuildPreview(true);
+            });
             const exportButton = elementButton('下载结果 Excel', 'el-button--default', () => downloadResults());
             const executeButton = elementButton('确认创建', 'el-button--primary', () => executeReadyRows());
             executeButton.disabled = true;
-            ui.footer.append(closeButton, exportButton, executeButton);
+            ui.footer.append(closeButton, reloadButton, exportButton, executeButton);
 
             function setMessage(text, isError) {
                 message.innerHTML = text
@@ -1470,27 +1710,52 @@
                     : '';
             }
 
-            function refreshExecuteButton() {
-                const count = state.rows.filter((row) => row.status === 'ready').length;
-                const sizesDirty = sizeInputs.some((input) => (
-                    input.value !== String(state.typeConfig[input.dataset.sizeType][input.dataset.dimension])
-                ));
-                executeButton.disabled = running || state.parsing || state.reading || sizesDirty || count === 0;
-                executeButton.querySelector('span').textContent = count ? `确认创建 ${count} 条` : '确认创建';
-                sizeInputs.forEach((input) => { input.disabled = running || state.parsing || preserveResult; });
-                saveSizesButton.disabled = running || state.parsing || preserveResult || !sizesDirty;
-                resetSizesButton.disabled = running || state.parsing || preserveResult;
-                autoDspInput.disabled = running || state.parsing || preserveResult;
-                exportButton.disabled = running || state.parsing || state.reading || !state.workbook
-                    || !state.rows.some((row) => row.placementId || ['success', 'partial', 'failed'].includes(row.status));
-                fileInput.disabled = running || state.parsing || state.reading || preserveResult;
-                chooseButton.disabled = fileInput.disabled;
+            function selectedRows() {
+                return state.rows.filter(row => actionable(row) && row.selected);
             }
+
+            function refreshExecuteButton() {
+                const rows = selectedRows();
+                const sizesDirty = sizeInputs.some(input =>
+                    input.value !== String(state.typeConfig[input.dataset.sizeType][input.dataset.dimension]));
+                const busy = running || state.parsing || state.reading;
+                const locked = busy || preserveResult;
+                executeButton.disabled = locked || state.readOnly || state.checking || state.editing || sizesDirty || !rows.length;
+                let label = state.rows.some(actionable) ? '请选择待处理行' : '无待处理行';
+                if (rows.length) label = rows.some(row => row.status === 'resume') ? `继续配置 ${rows.length} 条` : `确认创建 ${rows.length} 条`;
+                if (running) label = '处理中…';
+                else if (state.checking) label = '核对 DSP 中…';
+                else if (state.readOnly) label = '仅可下载';
+                else if (!state.rows.length) label = '确认创建';
+                executeButton.querySelector('span').textContent = label;
+                sizeInputs.forEach(input => { input.disabled = locked; });
+                saveSizesButton.disabled = locked || !sizesDirty;
+                resetSizesButton.disabled = locked;
+                includePrefixInput.disabled = includeTypeInput.disabled = autoDspInput.disabled = locked;
+                prefixInput.disabled = locked || !includePrefixInput.checked;
+                exportButton.disabled = state.reading || state.editing || !state.workbook
+                    || !state.rows.some(row => row.publicPlacementId || ['success', 'partial', 'failed'].includes(row.status));
+                reloadButton.disabled = busy || !state.matrix;
+                fileInput.disabled = chooseButton.disabled = busy;
+                closeButton.disabled = ui.close.disabled = running;
+            }
+
+            preview.addEventListener('change', event => {
+                if (running || preserveResult) return;
+                const input = event.target;
+                if (input.hasAttribute('data-all')) {
+                    state.rows.filter(actionable).forEach(row => { row.selected = input.checked; });
+                } else if (input.hasAttribute('data-index')) {
+                    state.rows[input.dataset.index].selected = input.checked;
+                }
+                renderRows(preview, state.rows);
+                refreshExecuteButton();
+            });
 
             function downloadResults() {
                 try {
                     const book = writeWorkbookResults(win.XLSX, state.workbook, state.sheetName, state.rows);
-                    const fileName = state.fileName.replace(/\.(xlsx|xls)$/i, '') + '-创建结果.xlsx';
+                    const fileName = state.fileName.replace(/(?:-创建结果)*\.(xlsx|xls)$/i, '') + '-创建结果.xlsx';
                     win.XLSX.writeFile(book, fileName);
                     exportMessage.innerHTML = '<div class="apu-tip">结果 Excel 已导出</div>';
                 } catch (error) {
@@ -1499,6 +1764,7 @@
             }
 
             autoDspInput.addEventListener('change', () => {
+                rebuildPreview(false);
                 try {
                     win.localStorage.setItem(AUTO_DSP_KEY, String(autoDspInput.checked));
                 } catch (error) {
@@ -1546,45 +1812,93 @@
             resetSizesButton.addEventListener('click', () => persistSizes(TYPE_CONFIG));
             refreshExecuteButton();
 
-            async function rebuildPreview(reloadExisting) {
-                if (!state.matrix || state.parsing || state.reading || running) {
-                    return;
-                }
-                state.parsing = true;
+            function naming() {
+                return { prefix: prefixInput.value, includePrefix: includePrefixInput.checked, includeType: includeTypeInput.checked };
+            }
+
+            const loadDspScope = () => resolveDspScope({ ...sdkApi, appId, publisherId, readApp: api.appDetail });
+
+            async function previewDsp(rows) {
+                const pending = rows.filter(row => row.status === 'resume' && row.steps.length === 1 && row.steps[0] === 'dsp');
+                if (!pending.length) return;
+                pending.forEach(row => { row.status = 'checking'; row.reason = ''; });
+                state.checking = true;
+                renderRows(preview, rows);
                 refreshExecuteButton();
-                setMessage('正在校验 Excel 并加载已有广告位…', false);
-                try {
-                    if (reloadExisting || !state.existing) {
-                        state.existing = await listPlacements(context.publisherId, context.app.id, '');
+                // Cache shared inventories for this preview only. Writes always re-read live bindings.
+                const lists = new Map();
+                const previewApi = { sdkRead: sdkApi.sdkRead, sdkList(path, params) {
+                    const key = JSON.stringify([path, params]);
+                    if (!lists.has(key)) lists.set(key, sdkApi.sdkList(path, params));
+                    return lists.get(key);
+                } };
+                const scope = loadDspScope();
+                let next = 0;
+                let finished = 0;
+                const current = () => state.rows === rows && ui.mask.isConnected;
+                const checkNext = async () => {
+                    while (current() && next < pending.length) {
+                        const row = pending[next++];
+                        try {
+                            const { bound } = await inspectDspPlacement(row, await scope, previewApi);
+                            row.status = bound ? 'complete' : 'resume';
+                            row.selected = !bound && !row.syncUncertain && !row.inferredPrefix && !row.dspPending;
+                            row.reason = bound ? 'DSP 已绑定' : '补 DSP 绑定';
+                        } catch (error) {
+                            row.status = 'conflict';
+                            row.reason = 'DSP 核对失败：' + error.message;
+                        }
+                        if (current()) setMessage(`核对 DSP 绑定 ${++finished} / ${pending.length}，可先下载位置ID。关闭自动添加 DSP 可只处理 SSP。`);
                     }
-                    const rows = normalizeRows(state.matrix, {
-                        prefix: prefixInput.value,
-                        appName: context.app.name,
-                        includePrefix: includePrefixInput.checked,
-                        includeType: includeTypeInput.checked,
-                        typeConfig: state.typeConfig
-                    });
-                    resolveTypeIds(rows, context.typeList);
-                    classifyRows(rows, state.existing, {
-                        appId: context.app.id
-                    });
-                    state.rows = rows;
-                    setMessage('', false);
-                    renderRows(preview, state.rows);
-                } catch (error) {
-                    state.rows = [];
-                    preview.innerHTML = '';
-                    setMessage(error.message, true);
-                } finally {
-                    state.parsing = false;
+                };
+                await Promise.all(Array.from({ length: Math.min(3, pending.length) }, checkNext));
+                if (current()) {
+                    state.checking = false;
+                    setMessage('');
+                    renderRows(preview, rows);
                     refreshExecuteButton();
                 }
             }
 
             let prefixTimer = null;
-            prefixInput.addEventListener('input', () => {
+            async function rebuildPreview(reloadExisting) {
                 win.clearTimeout(prefixTimer);
-                prefixTimer = win.setTimeout(() => rebuildPreview(false), 250);
+                state.editing = false;
+                if (!state.matrix || state.parsing || state.reading || running || preserveResult) return;
+                state.parsing = true;
+                state.checking = false;
+                state.rows = [];
+                preview.innerHTML = exportMessage.innerHTML = '';
+                refreshExecuteButton();
+                setMessage('正在校验 Excel 并加载已有广告位…');
+                try {
+                    const rows = normalizeRows(state.matrix, {
+                        ...naming(), appName: context.app.name, typeConfig: state.typeConfig, deferNameCheck: true
+                    });
+                    resolveTypeIds(rows, context.typeList);
+                    if (reloadExisting) state.existing = null;
+                    if (!state.existing) state.existing = await listPlacements(publisherId, appId);
+                    classifyRows(rows, state.existing, {
+                        publisherId, appId, progress: state.readOnly ? null : progress, autoDsp: autoDspInput.checked
+                    });
+                    state.rows = rows;
+                    setMessage('');
+                    renderRows(preview, rows);
+                } catch (error) {
+                    setMessage(error.message, true);
+                } finally {
+                    state.parsing = false;
+                    refreshExecuteButton();
+                }
+                if (autoDspInput.checked && ui.mask.isConnected) await previewDsp(state.rows);
+            }
+
+            prefixInput.addEventListener('input', () => {
+                if (!state.matrix) return;
+                state.editing = true;
+                refreshExecuteButton();
+                win.clearTimeout(prefixTimer);
+                prefixTimer = win.setTimeout(() => rebuildPreview(false), 300);
             });
             [[includePrefixInput, INCLUDE_PREFIX_KEY], [includeTypeInput, INCLUDE_TYPE_KEY]].forEach(([input, key]) => {
                 input.addEventListener('change', () => {
@@ -1606,13 +1920,18 @@
                 }
             });
             fileInput.addEventListener('change', async () => {
-                if (running || state.parsing || state.reading || preserveResult) {
+                if (running || state.parsing || state.reading) {
                     return;
                 }
                 const file = fileInput.files && fileInput.files[0];
                 if (!file) {
                     return;
                 }
+                fileInput.value = '';
+                win.clearTimeout(prefixTimer);
+                preserveResult = false;
+                state.rows = [];
+                preview.innerHTML = exportMessage.innerHTML = '';
                 state.fileName = file.name;
                 state.reading = true;
                 refreshExecuteButton();
@@ -1620,6 +1939,21 @@
                 setMessage('正在读取 Excel…', false);
                 try {
                     const workbook = await readWorkbook(file);
+                    let saved;
+                    state.readOnly = false;
+                    try {
+                        state.namingKey = await progress.namingKey(workbook.matrix);
+                        saved = JSON.parse(win.localStorage.getItem(state.namingKey));
+                    } catch (error) {
+                        state.readOnly = true;
+                        fileName.textContent += ' · 无法读取浏览器进度，仅可下载结果';
+                    }
+                    if (saved) {
+                        prefixInput.value = saved.prefix;
+                        includePrefixInput.checked = saved.includePrefix;
+                        includeTypeInput.checked = saved.includeType;
+                        fileName.textContent += ' · 已恢复上次命名设置';
+                    }
                     state.matrix = workbook.matrix;
                     state.workbook = workbook.book;
                     state.sheetName = workbook.sheetName;
@@ -1639,172 +1973,122 @@
                 }
             });
 
-            async function readPlacementResult(row) {
-                const created = requireOne(await listPlacements(context.publisherId, context.app.id, row.name),
-                    (item) => String(item.id) === String(row.placementId), '新位置');
-                assertParent(created, { publisher_app_id: context.app.id, name: row.name }, '新位置');
-                if (isBlank(created.placement_id)) {
-                    throw new Error('新位置的展示 ID 为空');
+            async function runBatch(selected, dspScope) {
+                if (!featureEnabled() || !inScope()) throw new Error('页面或应用已切换，请重新打开批量上传');
+                win.localStorage.setItem(state.namingKey, JSON.stringify(naming()));
+                preserveResult = true;
+                const knownIds = new Set(state.existing.map(item => String(item.id)));
+                const findExistingPlacements = name => listPlacements(publisherId, appId, name);
+                const readSettlements = id => readSspPages(params => api.settlementIndex({
+                    publisher_placement_id: id, ...params
+                }), '结算规则');
+                let stopped = '';
+                for (const [index, row] of selected.entries()) {
+                    if (!inScope()) {
+                        stopped = '页面或应用已切换';
+                        break;
+                    }
+                    row.status = 'running';
+                    const tr = preview.querySelector(`[data-sheet-row="${row.rowNumber}"]`);
+                    const updateRow = () => {
+                        tr.querySelector('.apu-col-id').textContent = row.publicPlacementId || '-';
+                        tr.lastElementChild.innerHTML = statusCell(row);
+                        if (row.publicPlacementId) exportButton.disabled = false;
+                    };
+                    const onPhase = phase => {
+                        row.phase = phase;
+                        setMessage(`正在处理 ${index + 1} / ${selected.length} · 第 ${row.rowNumber} 行 · ${phase}`);
+                        updateRow();
+                    };
+                    try {
+                        const result = await executePlacementRow(row, {
+                            publisherId, appId, api, progress, knownIds, inScope, onPhase, readSettlements,
+                            autoDsp: !!dspScope, findExistingPlacements: () => listPlacements(publisherId, appId), verifyCreated: true,
+                            resolveCreatedId: (target, ids, returnedId) => findCreatedPlacement(context, target, ids, returnedId)
+                        });
+                        row.placementId = result.placementId;
+                        row.publicPlacementId = result.publicPlacementId;
+                        row.reason = result.reason || '';
+                        if (!result.skipped && !row.publicPlacementId) {
+                            onPhase('正在读取位置ID');
+                            const item = requireOne(await findExistingPlacements(row.name),
+                                item => item.name === row.name && String(item.id) === String(row.placementId), '新位置');
+                            row.publicPlacementId = cleanText(item.placement_id);
+                            if (!row.publicPlacementId) throw new Error('未取得展示位置ID');
+                        }
+                        if (!result.skipped && dspScope) {
+                            onPhase('正在核对并补充 DSP 联盟位置');
+                            const binding = await addDspPlacement(row, dspScope, { ...sdkApi, progress, inScope });
+                            row.reason = binding.skipped ? 'DSP 已绑定，未重复添加' : 'DSP 绑定成功';
+                            progress.save(row, 'done');
+                        }
+                        row.status = result.skipped ? 'skipped' : 'success';
+                    } catch (error) {
+                        row.status = row.placementId || error.placementId || error.bulkStage === 'resolve' ? 'partial' : 'failed';
+                        row.reason = `${row.phase}：${error.message}`;
+                        if (error.auth) stopped = '登录状态已失效';
+                    }
+                    row.phase = '';
+                    updateRow();
+                    preview.querySelector('.apu-summary').textContent = summarizeRows(state.rows);
+                    if (stopped) break;
                 }
-                row.publicPlacementId = cleanText(created.placement_id);
+                const success = selected.filter(row => row.status === 'success').length;
+                const errors = selected.filter(row => ['partial', 'failed'].includes(row.status)).length;
+                const skipped = selected.filter(row => row.status === 'skipped').length;
+                const note = stopped ? `${stopped}，已停止。剩余 ${selected.length - success - errors - skipped} 条未处理。` : '处理完成。';
+                setMessage(`${note}成功 ${success} 条，跳过 ${skipped} 条，未完成 ${errors} 条。${errors || stopped ? '可重新拉取进度后继续。' : ''}`, !!stopped || !!errors);
+                downloadResults();
+                if (inScope()) triggerNativeQuery(context.table);
             }
 
             async function executeReadyRows() {
-                if (executeButton.disabled || running || state.parsing || state.reading || !state.matrix || !featureEnabled()) {
-                    return;
-                }
+                if (executeButton.disabled || running || !featureEnabled()) return;
+                const selected = selectedRows();
+                const autoDsp = autoDspInput.checked;
                 running = true;
-                closeButton.disabled = true;
-                ui.close.disabled = true;
-                prefixInput.disabled = true;
-                includePrefixInput.disabled = true;
-                includeTypeInput.disabled = true;
-                fileInput.disabled = true;
-                chooseButton.disabled = true;
-                templateButton.disabled = true;
                 refreshExecuteButton();
-                setMessage('正在重新检查已有广告位…', false);
+                renderRows(preview, state.rows);
+                setMessage('正在重新检查已有广告位…');
                 try {
-                    state.existing = await listPlacements(context.publisherId, context.app.id, '');
-                    const freshRows = normalizeRows(state.matrix, {
-                        prefix: prefixInput.value,
-                        appName: context.app.name,
-                        includePrefix: includePrefixInput.checked,
-                        includeType: includeTypeInput.checked,
-                        typeConfig: state.typeConfig
-                    });
-                    resolveTypeIds(freshRows, context.typeList);
-                    classifyRows(freshRows, state.existing, { appId: context.app.id });
-                    state.rows = freshRows;
-                    renderRows(preview, state.rows);
-
-                    const ready = state.rows.filter((row) => row.status === 'ready');
-                    if (!featureEnabled()) {
+                    state.existing = await listPlacements(publisherId, appId);
+                    const fresh = classifyRows(selected.map(row => ({ ...row })), state.existing,
+                        { publisherId, appId, progress, autoDsp });
+                    if (fresh.some((row, i) => row.status !== selected[i].status
+                        || row.steps.join() !== selected[i].steps.join())) {
+                        fresh.forEach((row, i) => Object.assign(selected[i], row, { selected: false }));
+                        setMessage('已有广告位或待执行步骤已变化，本次未写入。请重新拉取进度并核对。', true);
                         return;
                     }
-                    if (!ready.length) {
-                        setMessage('重新检查后没有可创建的广告位，同名记录已跳过。', false);
-                        preserveResult = true;
-                        downloadResults();
-                        return;
-                    }
-                    const autoDsp = autoDspInput.checked;
-                    let dspScope = null;
-                    if (autoDsp) {
-                        setMessage('正在核对 DSP 联盟和当前应用…', false);
-                        dspScope = await resolveDspScope({ ...sdkApi, appId: context.app.id,
-                            publisherId: context.publisherId, readApp: api.appDetail });
-                    }
-                    if (!featureEnabled()) {
-                        return;
-                    }
-                    setMessage('请确认本次创建的广告位信息。', false);
+                    const dspScope = autoDsp ? await loadDspScope() : null;
+                    if (!featureEnabled() || !inScope()) throw new Error('页面或应用已切换，请重新打开批量上传');
+                    const createCount = selected.filter(row => row.status === 'ready').length;
+                    const activateCount = selected.filter(row => row.steps.includes('activation')).length;
+                    setMessage('请核对本次选择的广告位。');
                     const confirmed = await showPrompt({
-                        title: '确认批量上传', icon: 'upload', confirmText: '确认创建',
-                        stats: [['待创建广告位', `${ready.length} 个`], ['添加 DSP 联盟位置', autoDsp ? '是' : '否']],
-                        details: [['当前应用', context.app.name], ['上传文件', state.fileName]],
-                        note: '创建后将自动启用并同步这些广告位。'
+                        title: '确认批量上传', icon: 'upload', confirmText: '确认执行',
+                        stats: [['新建', `${createCount} 个`], ['续配', `${selected.length - createCount} 个`]],
+                        details: [['当前应用', context.app.name], ['上传文件', state.fileName],
+                            ['启用已有暂停位置', `${activateCount} 个`], ['补充 DSP 绑定', autoDsp ? '是' : '否']],
+                        note: '新位置将自动启用并提交同步。已有位置仅补充所选行缺少的步骤，不覆盖已有结算规则。'
                     });
                     if (!confirmed) {
-                        setMessage('已取消，未创建广告位。', false);
+                        setMessage('已取消，未修改广告位。');
                         return;
                     }
-                    if (!featureEnabled() || !context.inScope()) throw new Error('页面或应用已切换，请重新打开批量上传');
-
-                    preserveResult = true;
-                    setMessage('正在顺序创建广告位，每条创建前会检查同名记录，请不要关闭页面。', false);
-                    const knownIds = new Set(state.existing.map((item) => String(item.id)));
-
-                    for (let index = 0; index < ready.length; index += 1) {
-                        const row = ready[index];
-                        row.status = 'running';
-                        row.phase = '等待执行';
-                        renderRows(preview, state.rows);
-                        let completionStage = 'result';
-                        try {
-                            const result = await executePlacementRow(row, {
-                                publisherId: context.publisherId,
-                                appId: context.app.id,
-                                api: api,
-                                knownIds: knownIds,
-                                findExistingPlacements: (name) => listPlacements(context.publisherId, context.app.id, name),
-                                resolveCreatedId: (targetRow, ids) => findCreatedPlacement(context, targetRow, ids),
-                                onPhase: (phase) => {
-                                    row.phase = phase;
-                                    renderRows(preview, state.rows);
-                                }
-                            });
-                            row.placementId = result.placementId;
-                            row.publicPlacementId = result.publicPlacementId || '';
-                            if (!result.skipped) {
-                                row.phase = '正在读取位置 ID';
-                                renderRows(preview, state.rows);
-                                await readPlacementResult(row);
-                                if (autoDsp) {
-                                    completionStage = 'dsp';
-                                    row.phase = '正在添加 DSP 联盟位置';
-                                    renderRows(preview, state.rows);
-                                    await addDspPlacement(row, dspScope, sdkApi);
-                                }
-                            }
-                            row.status = result.skipped ? 'skipped' : 'success';
-                            row.phase = '';
-                            row.reason = result.skipped ? result.reason : `广告位 ID：${result.placementId}`;
-                            if (!result.skipped && autoDsp) {
-                                row.reason += `；DSP 联盟位置已添加：${row.dspPlacementId}`;
-                            }
-                        } catch (error) {
-                            row.placementId = error.placementId || row.placementId || '';
-                            const stage = error.bulkStage || completionStage;
-                            row.status = ['check', 'add'].includes(stage) ? 'failed' : 'partial';
-                            row.phase = '';
-                            const stageLabels = {
-                                check: '同名检测失败，未创建广告位',
-                                add: '创建广告位失败',
-                                resolve: '广告位可能已创建，但无法定位 ID',
-                                mode: '广告位已创建，设置结算模式失败',
-                                settlement: '广告位及结算模式已创建，创建结算规则失败',
-                                activation: '广告位及结算规则已创建，启用失败',
-                                sync: '广告位已创建并启用，同步失败',
-                                result: '广告位已创建，读取位置 ID 失败',
-                                dsp: '广告位已创建并同步，DSP 联盟位置添加失败'
-                            };
-                            row.reason = `${stageLabels[stage] || '处理失败'}：${error.message}`;
-                            if (row.placementId) {
-                                row.reason += `；广告位 ID：${row.placementId}`;
-                                if (!row.publicPlacementId) {
-                                    try {
-                                        await readPlacementResult(row);
-                                    } catch (readError) {
-                                        row.reason += `；位置 ID 读取失败：${readError.message}`;
-                                    }
-                                }
-                            }
-                        }
-                        renderRows(preview, state.rows);
+                    if (win.navigator.locks) {
+                        await win.navigator.locks.request(progress.lock, { ifAvailable: true }, lock => {
+                            if (!lock) throw new Error('另一个标签页正在处理当前应用，请稍后重新拉取进度');
+                            return runBatch(selected, dspScope);
+                        });
+                    } else {
+                        await runBatch(selected, dspScope);
                     }
-
-                    const success = state.rows.filter((row) => row.status === 'success').length;
-                    const skipped = state.rows.filter((row) => row.status === 'skipped').length;
-                    const partial = state.rows.filter((row) => row.status === 'partial').length;
-                    const failed = state.rows.filter((row) => row.status === 'failed').length;
-                    setMessage(`处理完成：成功 ${success} 条，跳过 ${skipped} 条，部分完成 ${partial} 条，失败 ${failed} 条。`, partial > 0 || failed > 0);
-                    downloadResults();
-                    triggerNativeQuery(context.table);
                 } catch (error) {
                     setMessage(error.message, true);
                 } finally {
                     running = false;
-                    closeButton.disabled = false;
-                    ui.close.disabled = false;
-                    if (!preserveResult) {
-                        prefixInput.disabled = !includePrefixInput.checked;
-                        includePrefixInput.disabled = false;
-                        includeTypeInput.disabled = false;
-                        fileInput.disabled = false;
-                        chooseButton.disabled = false;
-                        templateButton.disabled = false;
-                    }
+                    renderRows(preview, state.rows);
                     refreshExecuteButton();
                     if (!preserveResult && !executeButton.disabled) executeButton.focus({ preventScroll: true });
                 }
@@ -2098,7 +2382,9 @@
         readAutoDsp,
         writeWorkbookResults,
         resolveDspScope,
+        inspectDspPlacement,
         addDspPlacement,
+        uploadProgress,
         normalizeType,
         normalizeMode,
         parseNonNegativeNumber,

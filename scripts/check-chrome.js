@@ -153,6 +153,7 @@ async function check(context) {
     await other.setContent('<iframe src="https://cms.apicmob.com/"></iframe>');
     assert.equal(await other.frames()[1].evaluate(() => window.__apicmobCmsExtensions), undefined);
     await checkPlacementRemedy(context);
+    if (process.env.CHECK_SSP_UPLOAD) await require('./check-ssp-upload')(context);
     assert.deepEqual(errors, []);
 }
 
